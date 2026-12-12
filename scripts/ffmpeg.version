@@ -1,5 +1,6 @@
 # FFmpeg source pinned for the bundled build. Update both lines together.
+# 9.1: signature verified 2026-12-12 against key FCF986EA15E6E293A5644F10B4322F04D67658D8.
 # The SHA-256 must be taken from a tarball whose signature was checked against
 # FFmpeg's release key (https://ffmpeg.org/download.html#releases).
 FFMPEG_VERSION=9.1
-FFMPEG_SHA256=UNSET
+FFMPEG_SHA256=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433

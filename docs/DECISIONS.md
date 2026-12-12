@@ -51,5 +51,10 @@ Other dubs and commentary tracks are dropped. Primary language = TMDB original l
 Reading never needs dry-run protection: `ffprobe`, `idet` and `makemkvcon info` run in both modes. Every write (tool runs that produce files, mkdir, copy, move, delete, HTTP with side effects, eject) is an `Action` handed to an `ActionPerformer`; `DryRunPerformer` only records. The live performer refuses deletes outside the working folder and never overwrites (copies go to `.partial`, then rename). The pipeline checks the library for the film before starting, so a duplicate fails in seconds, not after the encode.
 
 ## Still to verify
-- Building ffmpeg from the pinned source (`scripts/build-ffmpeg.sh`) needs the release tarball's SHA-256 filled in from a signature-checked download.
 - Whether VideoToolbox HEVC works on GitHub's macOS runners; the live tests skip themselves if it doesn't.
+
+## 2026-12-12: bundled ffmpeg build verified
+- FFmpeg 9.1 tarball signature checked (GOODSIG) against the release key FCF986EA15E6E293A5644F10B4322F04D67658D8, the fingerprint published on ffmpeg.org/download.html. SHA-256 pinned in `scripts/ffmpeg.version`.
+- `scripts/build-ffmpeg.sh` builds static arm64 `ffmpeg`/`ffprobe` (~22 MB each) in about 3 minutes on this Mac. They link only macOS frameworks, libSystem and system zlib; no `--enable-gpl`. All feature checks pass.
+- The full test suite, including live VideoToolbox encodes, passes against this build.
+- macOS's `/usr/bin/env bash` is 3.2: `source <(…)` silently reads nothing there, so the script parses its version file with grep/cut.

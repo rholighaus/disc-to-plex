@@ -10,8 +10,11 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-# shellcheck source=/dev/null
-source <(grep -E '^FFMPEG_(VERSION|SHA256)=' "$ROOT/scripts/ffmpeg.version")
+# Plain grep/cut: macOS ships bash 3.2, where `source <(...)` reads nothing.
+version_value() { grep -E "^$1=" "$ROOT/scripts/ffmpeg.version" | head -1 | cut -d= -f2; }
+FFMPEG_VERSION="$(version_value FFMPEG_VERSION)"
+FFMPEG_SHA256="$(version_value FFMPEG_SHA256)"
+[[ -n "$FFMPEG_VERSION" && -n "$FFMPEG_SHA256" ]] || { echo "error: scripts/ffmpeg.version incomplete" >&2; exit 1; }
 OUT="${1:-$ROOT/vendor/ffmpeg/build}"
 WORK="$ROOT/vendor/ffmpeg/src"
 TARBALL="$WORK/ffmpeg-$FFMPEG_VERSION.tar.xz"
