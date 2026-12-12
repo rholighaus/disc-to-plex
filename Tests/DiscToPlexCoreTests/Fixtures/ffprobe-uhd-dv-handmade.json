@@ -1,0 +1,38 @@
+{
+  "_comment": "Hand-written to the shape ffprobe 9.1 prints for a MakeMKV UHD rip with Dolby Vision profile 7. Replace with a real capture once a UHD disc is available.",
+  "streams": [
+    {
+      "index": 0, "codec_type": "video", "codec_name": "hevc", "profile": "Main 10",
+      "width": 3840, "height": 2160, "sample_aspect_ratio": "1:1", "display_aspect_ratio": "16:9",
+      "field_order": "progressive", "pix_fmt": "yuv420p10le", "color_transfer": "smpte2084",
+      "disposition": {"default": 1},
+      "side_data_list": [
+        {"side_data_type": "DOVI configuration record", "dv_version_major": 1, "dv_version_minor": 0,
+         "dv_profile": 7, "dv_level": 6, "rpu_present_flag": 1, "el_present_flag": 1, "bl_present_flag": 1,
+         "dv_bl_signal_compatibility_id": 6}
+      ],
+      "tags": {"language": "eng"}
+    },
+    {
+      "index": 1, "codec_type": "audio", "codec_name": "truehd", "channels": 8,
+      "disposition": {"default": 1}, "tags": {"language": "eng", "title": "TrueHD Atmos 7.1"}
+    },
+    {
+      "index": 2, "codec_type": "audio", "codec_name": "dts", "profile": "DTS-HD MA + DTS:X", "channels": 8,
+      "disposition": {"default": 0}, "tags": {"language": "ger"}
+    },
+    {
+      "index": 3, "codec_type": "subtitle", "codec_name": "hdmv_pgs_subtitle",
+      "disposition": {"default": 0, "forced": 0}, "tags": {"language": "eng", "NUMBER_OF_FRAMES-eng": "1650"}
+    },
+    {
+      "index": 4, "codec_type": "subtitle", "codec_name": "hdmv_pgs_subtitle",
+      "disposition": {"default": 0, "forced": 0}, "tags": {"language": "eng", "NUMBER_OF_FRAMES-eng": "2240"}
+    },
+    {
+      "index": 5, "codec_type": "subtitle", "codec_name": "hdmv_pgs_subtitle",
+      "disposition": {"default": 0, "forced": 1}, "tags": {"language": "eng", "NUMBER_OF_FRAMES-eng": "24"}
+    }
+  ],
+  "format": {"duration": "8792.540000"}
+}

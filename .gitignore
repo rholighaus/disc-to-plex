@@ -1,0 +1,10 @@
+.DS_Store
+/.build/
+/.swiftpm/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+DerivedData/
+/dist/
+/vendor/ffmpeg/build/
+.claude/settings.local.json
+.claude/worktrees/
