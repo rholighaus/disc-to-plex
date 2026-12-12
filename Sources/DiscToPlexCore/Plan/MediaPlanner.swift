@@ -203,11 +203,12 @@ public enum MediaPlanner {
             notes.append("Subtitles: English stream \(guess.index) assumed to be SDH (unlabeled).")
         }
 
-        func disc(_ s: SubtitleStream?, _ kind: SubtitleKind) -> SubtitleSource? {
+        func disc(_ s: SubtitleStream?, _ kind: SubtitleKind, forcedOnly: Bool = false) -> SubtitleSource? {
             guard let s else { return nil }
             if s.codec.isImageBased {
-                return preferences.useOCR ? SubtitleSource(origin: .discOCR(streamIndex: s.index), produces: kind, language: .english) : nil
+                return preferences.useOCR ? SubtitleSource(origin: .discOCR(streamIndex: s.index, forcedOnly: forcedOnly), produces: kind, language: .english) : nil
             }
+            if forcedOnly { return nil }   // text tracks carry no per-caption forced flag
             if case .text = s.codec { return SubtitleSource(origin: .discText(streamIndex: s.index), produces: kind, language: .english) }
             return nil
         }
@@ -227,8 +228,12 @@ public enum MediaPlanner {
             let sources = [disc(regular.first, .regular), online(hearingImpaired: false, .regular), disc(sdh.first, .sdh)].compactMap { $0 }
             if !sources.isEmpty { targets.append(SubtitleTarget(wanted: .regular, sources: sources)) }
         }
-        if preferences.forcedSubtitles, let source = disc(forced.first, .forced) {
-            targets.append(SubtitleTarget(wanted: .forced, sources: [source]))
+        if preferences.forcedSubtitles {
+            // A dedicated forced track; else the forced-flagged captions inside a full
+            // English image track (Blu-ray often marks them per caption instead).
+            let fullImage = (regular + sdh).first { $0.codec.isImageBased }
+            let sources = [disc(forced.first, .forced), forced.isEmpty ? disc(fullImage, .forced, forcedOnly: true) : nil].compactMap { $0 }
+            if !sources.isEmpty { targets.append(SubtitleTarget(wanted: .forced, sources: sources)) }
         }
 
         for t in targets {
@@ -240,7 +245,7 @@ public enum MediaPlanner {
 
     static func describe(_ s: SubtitleSource) -> String {
         switch s.origin {
-        case .discOCR(let i): return "OCR stream \(i) (\(s.produces.rawValue))"
+        case .discOCR(let i, let forcedOnly): return "OCR stream \(i)\(forcedOnly ? " forced captions" : "") (\(s.produces.rawValue))"
         case .discText(let i): return "text stream \(i) (\(s.produces.rawValue))"
         case .openSubtitles(let hi, _): return "OpenSubtitles\(hi ? " SDH" : "") (\(s.produces.rawValue))"
         }

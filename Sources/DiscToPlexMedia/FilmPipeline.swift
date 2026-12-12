@@ -64,13 +64,18 @@ public struct FilmPipeline: Sendable {
     let tools: ToolLocator
     let performer: ActionPerformer
     let log: ActionLog
+    let ocr: SubtitleOCR
+    let downloader: SubtitleDownloading?
 
     public init(runner: ProcessRunning = SystemProcessRunner(), tools: ToolLocator = ToolLocator(),
-                performer: ActionPerformer, log: ActionLog) {
+                performer: ActionPerformer, log: ActionLog,
+                ocr: SubtitleOCR = SubtitleOCR(), downloader: SubtitleDownloading? = nil) {
         self.runner = runner
         self.tools = tools
         self.performer = performer
         self.log = log
+        self.ocr = ocr
+        self.downloader = downloader
     }
 
     public func run(_ job: FilmJob, config: PipelineConfig,
@@ -106,8 +111,8 @@ public struct FilmPipeline: Sendable {
         }
 
         // 3. Plan.
-        let context = PlanningContext(discKind: job.discKind, originalLanguage: movie.language, scanType: scanType)
-        let plan = try MediaPlanner.plan(media, context: context, preferences: settings.planningPreferences)
+        let planningContext = PlanningContext(discKind: job.discKind, originalLanguage: movie.language, scanType: scanType)
+        let plan = try MediaPlanner.plan(media, context: planningContext, preferences: settings.planningPreferences)
         onEvent(.planned(plan.notes))
 
         // 4. Encode into the working folder.
@@ -127,29 +132,27 @@ public struct FilmPipeline: Sendable {
         // 5. Subtitles: first source that works, per wanted kind.
         var produced: [SubtitleKind: URL] = [:]
         var missing: [SubtitleKind: String] = [:]
+        var extracted: [Int: URL] = [:]          // image tracks already pulled out for OCR
+        let context = SubtitleContext(job: job, jobFolder: jobFolder, base: base,
+                                      duration: duration, fps: media.video.first?.frameRate?.value)
         for target in plan.subtitles {
             onEvent(.subtitles(target.wanted))
             var reasons: [String] = []
-            for source in target.sources {
-                let lang = source.language.alpha2 ?? source.language.code
-                let file = jobFolder.appending(path: "\(base).\(lang)\(suffix(source.produces)).srt")
-                guard produced[source.produces] == nil else { reasons.append("\(source.produces.rawValue) already produced"); continue }
-                switch source.origin {
-                case .discText(let index):
-                    try await performer.perform(.runTool(.ffmpeg,
-                        arguments: FFmpegArguments.extractTextSubtitle(input: job.rippedFile.path, streamIndex: index, output: file.path),
-                        writes: [file]))
-                    produced[source.produces] = file
-                case .discOCR:
-                    reasons.append("OCR not implemented yet (Phase 3)")
-                case .openSubtitles:
-                    reasons.append("OpenSubtitles not implemented yet (Phase 3)")
+            for source in target.sources where produced[source.produces] == nil {
+                let file = jobFolder.appending(path: "\(base).\(source.language.alpha2 ?? source.language.code)\(suffix(source.produces)).srt")
+                do {
+                    if try await produce(source, into: file, context: context, extracted: &extracted, notes: &notes) {
+                        produced[source.produces] = file
+                        break
+                    }
+                    reasons.append(describe(source) + ": nothing usable")
+                } catch {
+                    reasons.append(describe(source) + ": \(error)")
                 }
-                if produced[source.produces] != nil { break }
             }
             if !target.sources.contains(where: { produced[$0.produces] != nil }) {
                 missing[target.wanted] = reasons.joined(separator: "; ")
-                notes.append("Subtitles: no \(target.wanted.rawValue) file: \(missing[target.wanted]!).")
+                notes.append("Subtitles: no \(target.wanted.rawValue) file. \(missing[target.wanted]!).")
             }
         }
 
@@ -174,6 +177,85 @@ public struct FilmPipeline: Sendable {
         return PipelineReport(dryRun: performer.isDryRun, plan: plan, scanType: scanType, videoPath: videoPath,
                               subtitlePaths: subtitlePaths, missingSubtitles: missing, actions: log.actions,
                               notes: plan.notes + notes)
+    }
+
+    struct SubtitleContext {
+        var job: FilmJob
+        var jobFolder: URL
+        var base: String
+        var duration: Double?
+        var fps: Double?
+    }
+
+    /// Produces one sidecar from one source. Returns false when the source yields nothing.
+    /// In dry-run, sources that would need written files to continue are assumed to work.
+    func produce(_ source: SubtitleSource, into file: URL, context: SubtitleContext,
+                 extracted: inout [Int: URL], notes: inout [String]) async throws -> Bool {
+        let input = context.job.rippedFile.path
+        switch source.origin {
+        case .discText(let index):
+            try await performer.perform(.runTool(.ffmpeg,
+                arguments: FFmpegArguments.extractTextSubtitle(input: input, streamIndex: index, output: file.path), writes: [file]))
+            return true
+
+        case .discOCR(let index, let forcedOnly):
+            let track: URL
+            if let done = extracted[index] {
+                track = done
+            } else {
+                track = context.jobFolder.appending(path: "track-\(index).mks")
+                try await performer.perform(.runTool(.ffmpeg,
+                    arguments: FFmpegArguments.extractImageSubtitle(input: input, streamIndex: index, output: track.path), writes: [track]))
+                extracted[index] = track
+            }
+            if performer.isDryRun {
+                notes.append("Subtitles: would OCR stream \(index)\(forcedOnly ? " (forced captions only)" : "") into \(file.lastPathComponent).")
+                try await performer.perform(.writeFile(file, contents: Data()))
+                return true
+            }
+            let ocr = self.ocr
+            let srt = try await Task.detached(priority: .utility) {
+                try ocr.srt(fromMatroska: try Data(contentsOf: track), forcedOnly: forcedOnly)
+            }.value
+            guard !srt.isEmpty else { return false }
+            try await performer.perform(.writeFile(file, contents: Data(srt.utf8)))
+            notes.append("Subtitles: OCR of stream \(index) gave \(SRTParser.parse(srt).count) cues.")
+            return true
+
+        case .openSubtitles(let hearingImpaired, let foreignPartsOnly):
+            guard let downloader else { throw SubtitleDownloadError.notConfigured }
+            let hash = try? OpenSubtitlesHash.hash(of: context.job.rippedFile)   // read-only
+            let query = OpenSubtitlesClient.Query(tmdbID: context.job.movie.id, hearingImpaired: hearingImpaired,
+                                                  foreignPartsOnly: foreignPartsOnly, movieHash: hash)
+            let candidates = try await downloader.candidates(query, videoFPS: context.fps)
+            guard !candidates.isEmpty else { return false }
+            if performer.isDryRun {
+                notes.append("Subtitles: would download OpenSubtitles file \(candidates[0].fileID) (\(candidates[0].release ?? "no release name")).")
+                try await performer.perform(.writeFile(file, contents: Data()))
+                return true
+            }
+            // Each download uses quota: try at most two, keep the first whose timing fits.
+            for candidate in candidates.prefix(2) {
+                let text = try await downloader.download(candidate)
+                let cues = SRTParser.parse(text)
+                if let duration = context.duration, !OpenSubtitlesClient.timingFits(cues, filmDuration: duration) {
+                    notes.append("Subtitles: OpenSubtitles file \(candidate.fileID) does not fit the runtime; skipped.")
+                    continue
+                }
+                try await performer.perform(.writeFile(file, contents: Data(SRTWriter.write(cues).utf8)))
+                notes.append("Subtitles: downloaded OpenSubtitles file \(candidate.fileID).")
+                return true
+            }
+            return false
+        }
+    }
+
+    func describe(_ source: SubtitleSource) -> String {
+        switch source.origin {
+        case .discText(let i): return "text stream \(i)"
+        case .discOCR(let i, let forcedOnly): return "OCR of stream \(i)\(forcedOnly ? " (forced only)" : "")"
+        case .openSubtitles(let hi, _): return "OpenSubtitles\(hi ? " SDH" : "")"
+        }
     }
 
     func needsInterlaceCheck(_ v: VideoStream, discKind: DiscKind) -> Bool {

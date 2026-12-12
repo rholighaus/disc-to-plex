@@ -58,3 +58,15 @@ Reading never needs dry-run protection: `ffprobe`, `idet` and `makemkvcon info` 
 - `scripts/build-ffmpeg.sh` builds static arm64 `ffmpeg`/`ffprobe` (~22 MB each) in about 3 minutes on this Mac. They link only macOS frameworks, libSystem and system zlib; no `--enable-gpl`. All feature checks pass.
 - The full test suite, including live VideoToolbox encodes, passes against this build.
 - macOS's `/usr/bin/env bash` is 3.2: `source <(…)` silently reads nothing there, so the script parses its version file with grep/cut.
+
+## 2026-12-12: Phase 3 subtitles
+- **Own decoders, no new dependencies.** ffmpeg can't turn image subtitles into text, so image tracks are extracted to single-track Matroska (`-c:s copy -f matroska`; ffmpeg 9.1 doesn't map `.mks` to a muxer without `-f`), then decoded in Swift: a minimal EBML reader, an HDMV PGS decoder (palette, RLE, forced flag 0x40, cropping) and a VobSub SPU decoder (palette from CodecPrivate, interlaced fields, forced start command). OCR uses macOS Vision (`VNRecognizeTextRequest`, accurate, en-US) on luma×alpha inverted to dark-on-white and scaled up 2–3× for DVD-sized bitmaps.
+- **Verified end to end:** text rendered into PGS by a test-side writer, muxed by ffmpeg, extracted with the pipeline's command, decoded and OCR'd comes back exactly (including "Où est la gare?" and "I'm"). The same holds after ffmpeg's own `dvdsub` encoder converts it to DVD subtitles, so the VobSub path is checked against ffmpeg's output, not only against our own test writer.
+- **OCR cleanup:** ♪ look-alikes become ♪ only when both ends of a line look like notes, with a space before and after; "|" and lowercase "l" become "I" only in pronoun positions; curly quotes become straight. Text Vision reads correctly is left alone (tested).
+- **Forced subtitles without a forced track:** Blu-rays often flag forced captions inside the full track. With no dedicated forced track, the planner OCRs the forced-flagged captions of the full English image track into `.forced.srt`. Text tracks have no such flag, so this applies only to image tracks.
+- **OpenSubtitles (REST v1):** each user supplies their own API key and login (Keychain). Search is read-only and runs in dry-run; download uses daily quota, so it happens only in live runs and stops after 2 candidates. Ranking: machine/AI translations dropped; then movie-hash match, matching frame rate, trusted uploader, download count. A downloaded file is used only if its last cue ends no more than 30 s after the film and covers at least 60 % of it (rejects other cuts and PAL/NTSC speed differences). The moviehash matches an independent Python implementation of the published algorithm.
+- **Matroska timestamps** are converted with integer nanoseconds, then divided once (700 × 1 ms gives exactly 0.7 s).
+
+## Still to verify (Phase 3)
+- OpenSubtitles request and response shapes come from the public v1 docs; check against the live API once there is an API key (parameter casing, `base_url` on login, the 406 quota reply).
+- OCR quality on real disc subtitles (italics, coloured text, DVD fonts at 720×480), and the MakeMKV attribute ids, in Phase 7.

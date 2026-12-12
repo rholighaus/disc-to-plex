@@ -237,8 +237,106 @@ struct FilmPipelineTests {
         #expect(report.missingSubtitles[.sdh]?.contains("OpenSubtitles") == true)
     }
 
+    // MARK: Phase 3 subtitle sources
+
+    actor FakeDownloader: SubtitleDownloading {
+        let files: [Int: String]
+        var downloads: [Int] = []
+        var queries: [OpenSubtitlesClient.Query] = []
+        init(files: [Int: String]) { self.files = files }
+        func candidates(_ q: OpenSubtitlesClient.Query, videoFPS: Double?) async throws -> [OpenSubtitlesClient.Subtitle] {
+            queries.append(q)
+            return files.keys.sorted().map {
+                .init(fileID: $0, language: "en", hearingImpaired: q.hearingImpaired, foreignPartsOnly: false, machineTranslated: false,
+                      fromTrusted: true, movieHashMatch: false, fps: nil, downloadCount: 1, release: "Test \($0)")
+            }
+        }
+        func download(_ s: OpenSubtitlesClient.Subtitle) async throws -> String {
+            downloads.append(s.fileID)
+            return files[s.fileID]!
+        }
+    }
+
+    /// `count` cues spread over `seconds`.
+    static func srt(count: Int, over seconds: Double, text: String) -> String {
+        SRTWriter.write((0..<count).map {
+            let t = Double($0) * seconds / Double(count)
+            return SubtitleCue(start: t, end: t + seconds / Double(count) * 0.8, text: "\(text) \($0)")
+        })
+    }
+
+    @Test(.enabled(if: toolsAvailable)) func dryRunSearchesButNeverDownloads() async throws {
+        let root = try makeTempDir()
+        let log = ActionLog()
+        let fake = FakeDownloader(files: [7: Self.srt(count: 12, over: 4.5, text: "Line")])
+        let report = try await FilmPipeline(performer: DryRunPerformer(log: log), log: log, downloader: fake)
+            .run(FilmJob(rippedFile: try sample("sample-dvd-interlaced.mkv"), movie: movie, discKind: .dvd), config: config(root))
+
+        #expect(await fake.downloads.isEmpty)
+        let query = try #require(await fake.queries.first)
+        #expect(query.tmdbID == 4242 && query.hearingImpaired && query.movieHash?.count == 16)
+        #expect(report.notes.contains { $0.contains("would download OpenSubtitles file 7") })
+        #expect(report.actions.map(\.description).contains { $0.hasSuffix("{tmdb-4242}.en.sdh.srt") })
+        #expect(report.missingSubtitles.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+    }
+
+    /// First candidate's timing belongs to a longer cut and is skipped; the second fits.
+    @Test(.enabled(if: toolsAvailable && videoToolboxHEVCWorks)) func liveDownloadChecksTiming() async throws {
+        let root = try makeTempDir()
+        let cfg = config(root)
+        let log = ActionLog()
+        let fake = FakeDownloader(files: [1: Self.srt(count: 12, over: 600, text: "Wrong"), 2: Self.srt(count: 12, over: 4.5, text: "Right")])
+        let report = try await FilmPipeline(performer: LivePerformer(removableRoots: [cfg.workingFolder], log: log), log: log, downloader: fake)
+            .run(FilmJob(rippedFile: try sample("sample-dvd-interlaced.mkv"), movie: movie, discKind: .dvd), config: cfg)
+
+        #expect(await fake.downloads == [1, 2])
+        let sdh = try String(contentsOf: try #require(report.subtitlePaths[.sdh]), encoding: .utf8)
+        #expect(sdh.contains("Right 0") && !sdh.contains("Wrong"))
+        #expect(report.notes.contains { $0.contains("file 1 does not fit") })
+    }
+
+    /// A Blu-ray-like rip whose only English track is PGS with one forced-flagged caption:
+    /// the full track is OCR'd into the main sidecar and the flagged caption into .forced.
+    @Test(.enabled(if: toolsAvailable && videoToolboxHEVCWorks)) func liveOCRFromPGS() async throws {
+        let root = try makeTempDir()
+        let sup = root.appending(path: "subs.sup")
+        try TestPGSWriter.sup([
+            .init(start: 0.5, end: 1.5, text: "Where are we going?"),
+            .init(start: 1.6, end: 2.4, text: "Où est la gare?", forced: true),
+            .init(start: 2.5, end: 3.5, text: "I'm not sure."),
+        ]).write(to: sup)
+        let rip = root.appending(path: "rip.mkv")
+        _ = try await SystemProcessRunner().runChecked(try ToolLocator().locate(.ffmpeg), arguments: [
+            "-hide_banner", "-loglevel", "error", "-copyts", "-i", try sample("sample-bluray.mkv").path, "-i", sup.path,
+            "-map", "0:v", "-map", "0:a:0", "-map", "1:0", "-c", "copy", "-metadata:s:s:0", "language=eng", rip.path,
+        ])
+        let cfg = PipelineConfig(settings: Settings(), destinationRoot: root.appending(path: "library"), workingFolder: root.appending(path: "work"))
+        let log = ActionLog()
+        let report = try await FilmPipeline(performer: LivePerformer(removableRoots: [cfg.workingFolder], log: log), log: log)
+            .run(FilmJob(rippedFile: rip, movie: movie, discKind: .bluray), config: cfg)
+
+        let forced = SRTParser.parse(try String(contentsOf: try #require(report.subtitlePaths[.forced]), encoding: .utf8))
+        #expect(forced.map(\.text) == ["Où est la gare?"])
+        let main = try #require(report.subtitlePaths[.sdh] ?? report.subtitlePaths[.regular])
+        #expect(SRTParser.parse(try String(contentsOf: main, encoding: .utf8)).map(\.text) == ["Where are we going?", "Où est la gare?", "I'm not sure."])
+        #expect(!FileManager.default.fileExists(atPath: cfg.workingFolder.appending(path: "job-4242").path))
+    }
+
     func probe(_ url: URL) async throws -> MediaInfo {
         let result = try await SystemProcessRunner().runChecked(try ToolLocator().locate(.ffprobe), arguments: FFmpegArguments.probe(input: url.path))
         return try FFProbeParser.parse(Data(result.stdout.utf8))
+    }
+}
+
+@Suite("OpenSubtitlesHash")
+struct OpenSubtitlesHashTests {
+    /// Reference values computed with an independent Python implementation of the
+    /// published algorithm (size + LE uint64 sums of first and last 64 KiB).
+    @Test(arguments: [(200_000, "e19d5212c9812cd6"), (1_000, "080f0a0f16111b82")])
+    func matchesReference(size: Int, expected: String) throws {
+        let url = try makeTempDir("hash\(size)").appending(path: "data.bin")
+        try Data((0..<size).map { UInt8($0 % 251) }).write(to: url)
+        #expect(try OpenSubtitlesHash.hash(of: url) == expected)
     }
 }

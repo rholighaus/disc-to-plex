@@ -160,12 +160,11 @@ struct MediaPlannerTests {
             SubtitleStream(index: 3, codec: .pgs, language: .english, title: "English SDH"),
         ]
         let plan = try MediaPlanner.plan(media(audio: freAudio, subs: subs), context: ctx("fr"), preferences: prefs)
-        #expect(plan.subtitles.count == 1)
-        #expect(plan.subtitles[0].wanted == .regular)
+        #expect(plan.subtitles.map(\.wanted) == [.regular, .forced])   // forced from flagged captions in stream 2
         #expect(plan.subtitles[0].sources.map(\.origin) == [
-            .discOCR(streamIndex: 2),
+            .discOCR(streamIndex: 2, forcedOnly: false),
             .openSubtitles(hearingImpaired: false, foreignPartsOnly: false),
-            .discOCR(streamIndex: 3),
+            .discOCR(streamIndex: 3, forcedOnly: false),
         ])
     }
 
@@ -173,15 +172,31 @@ struct MediaPlannerTests {
         let info = try FFProbeParser.parse(fixture("ffprobe-uhd-dv-handmade.json"))
         let plan = try MediaPlanner.plan(info, context: ctx(kind: .uhd), preferences: prefs)
         // Streams 3 (1650 events) and 4 (2240 events): 4 is SDH.
-        #expect(plan.subtitles[0].sources.first?.origin == .discOCR(streamIndex: 4))
+        #expect(plan.subtitles[0].sources.first?.origin == .discOCR(streamIndex: 4, forcedOnly: false))
         #expect(plan.subtitles.last?.wanted == .forced)
-        #expect(plan.subtitles.last?.sources.first?.origin == .discOCR(streamIndex: 5))
+        #expect(plan.subtitles.last?.sources.first?.origin == .discOCR(streamIndex: 5, forcedOnly: false))
     }
 
     @Test func unlabeledPairWithoutCountsTakesSecondAsSDH() throws {
         let subs = [SubtitleStream(index: 2, codec: .pgs, language: .english), SubtitleStream(index: 3, codec: .pgs, language: .english)]
         let plan = try MediaPlanner.plan(media(audio: engAudio, subs: subs), context: ctx(), preferences: prefs)
-        #expect(plan.subtitles[0].sources.first?.origin == .discOCR(streamIndex: 3))
+        #expect(plan.subtitles[0].sources.first?.origin == .discOCR(streamIndex: 3, forcedOnly: false))
+    }
+
+    @Test func forcedFromFlaggedCaptionsWhenNoForcedTrack() throws {
+        let subs = [SubtitleStream(index: 2, codec: .pgs, language: .english), SubtitleStream(index: 3, codec: .pgs, language: .english, title: "SDH")]
+        let plan = try MediaPlanner.plan(media(audio: engAudio, subs: subs), context: ctx(), preferences: prefs)
+        #expect(plan.subtitles.last == SubtitleTarget(wanted: .forced, sources: [
+            SubtitleSource(origin: .discOCR(streamIndex: 2, forcedOnly: true), produces: .forced, language: .english),
+        ]))
+    }
+
+    @Test func textTracksGiveNoForcedOnlySource() throws {
+        let subs = [SubtitleStream(index: 2, codec: .text("subrip"), language: .english)]
+        var p = prefs
+        p.useOpenSubtitles = false
+        let plan = try MediaPlanner.plan(media(audio: engAudio, subs: subs), context: ctx(), preferences: p)
+        #expect(plan.subtitles.map(\.wanted) == [.sdh])
     }
 
     @Test func noDiscSubsFallsBackToOpenSubtitles() throws {

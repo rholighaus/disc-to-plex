@@ -82,10 +82,11 @@ public enum FFmpegArguments {
          "-i", input, "-map", "0:\(streamIndex)", "-c:s", "srt", output]
     }
 
-    /// Copies an image subtitle stream into its own MKV for the OCR stage.
+    /// Copies an image subtitle stream into its own Matroska file for the OCR stage.
+    /// `-f matroska` is required: ffmpeg 9.1 does not map the `.mks` extension to a muxer.
     public static func extractImageSubtitle(input: String, streamIndex: Int, output: String) -> [String] {
         ["-hide_banner", "-nostdin", "-nostats", "-loglevel", "error", "-n",
-         "-i", input, "-map", "0:\(streamIndex)", "-c:s", "copy", output]
+         "-i", input, "-map", "0:\(streamIndex)", "-c:s", "copy", "-f", "matroska", output]
     }
 }
 

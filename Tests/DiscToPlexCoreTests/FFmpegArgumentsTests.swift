@@ -76,7 +76,7 @@ struct FFmpegArgumentsTests {
 
     @Test func subtitleExtraction() {
         #expect(FFmpegArguments.extractTextSubtitle(input: "i", streamIndex: 6, output: "o.srt").suffix(5) == ["-map", "0:6", "-c:s", "srt", "o.srt"])
-        #expect(FFmpegArguments.extractImageSubtitle(input: "i", streamIndex: 3, output: "o.mks").suffix(3) == ["-c:s", "copy", "o.mks"])
+        #expect(FFmpegArguments.extractImageSubtitle(input: "i", streamIndex: 3, output: "o.mks").suffix(5) == ["-c:s", "copy", "-f", "matroska", "o.mks"])
     }
 }
 

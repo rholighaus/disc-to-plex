@@ -58,8 +58,9 @@ public struct SubtitleTarget: Sendable, Equatable {
 
 public struct SubtitleSource: Sendable, Equatable {
     public enum Origin: Sendable, Equatable {
-        /// OCR an image track (PGS/VobSub) from the rip.
-        case discOCR(streamIndex: Int)
+        /// OCR an image track (PGS/VobSub) from the rip. `forcedOnly` keeps only the
+        /// captions flagged forced inside a full track (for discs without a forced track).
+        case discOCR(streamIndex: Int, forcedOnly: Bool)
         /// The rip already has a text track; extract it.
         case discText(streamIndex: Int)
         /// Download from OpenSubtitles.
