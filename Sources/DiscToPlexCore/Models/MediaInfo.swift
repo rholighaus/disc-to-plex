@@ -37,12 +37,14 @@ public struct VideoStream: Sendable, Equatable {
     public var sampleAspectRatio: Ratio?
     public var displayAspectRatio: Ratio?
     public var fieldOrder: FieldOrder
+    /// r_frame_rate, e.g. 30000/1001.
+    public var frameRate: Ratio?
     public var bitDepth: Int
     public var dynamicRange: DynamicRange
 
     public init(index: Int, codec: String, width: Int, height: Int,
                 sampleAspectRatio: Ratio? = nil, displayAspectRatio: Ratio? = nil,
-                fieldOrder: FieldOrder = .progressive, bitDepth: Int = 8,
+                fieldOrder: FieldOrder = .progressive, frameRate: Ratio? = nil, bitDepth: Int = 8,
                 dynamicRange: DynamicRange = .sdr) {
         self.index = index
         self.codec = codec
@@ -51,6 +53,7 @@ public struct VideoStream: Sendable, Equatable {
         self.sampleAspectRatio = sampleAspectRatio
         self.displayAspectRatio = displayAspectRatio
         self.fieldOrder = fieldOrder
+        self.frameRate = frameRate
         self.bitDepth = bitDepth
         self.dynamicRange = dynamicRange
     }

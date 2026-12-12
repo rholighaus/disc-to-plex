@@ -1,0 +1,5 @@
+# FFmpeg source pinned for the bundled build. Update both lines together.
+# The SHA-256 must be taken from a tarball whose signature was checked against
+# FFmpeg's release key (https://ffmpeg.org/download.html#releases).
+FFMPEG_VERSION=9.1
+FFMPEG_SHA256=UNSET

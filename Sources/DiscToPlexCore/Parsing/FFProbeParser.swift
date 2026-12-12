@@ -37,6 +37,7 @@ public enum FFProbeParser {
                     sampleAspectRatio: Ratio(s.sampleAspectRatio),
                     displayAspectRatio: Ratio(s.displayAspectRatio),
                     fieldOrder: fieldOrder(s.fieldOrder),
+                    frameRate: Ratio(s.rFrameRate),
                     bitDepth: bitDepth(pixFmt: s.pixFmt, raw: s.bitsPerRawSample),
                     dynamicRange: dynamicRange(transfer: s.colorTransfer, sideData: s.sideDataList ?? [])
                 ))
@@ -155,6 +156,7 @@ public enum FFProbeParser {
         var sampleAspectRatio: String?
         var displayAspectRatio: String?
         var fieldOrder: String?
+        var rFrameRate: String?
         var pixFmt: String?
         var bitsPerRawSample: String?
         var colorTransfer: String?

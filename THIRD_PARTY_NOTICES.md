@@ -8,4 +8,4 @@ No code is copied. Ideas used: main-title scoring signals and detecting commenta
 Not bundled. The user installs it separately under its own licence.
 
 ## FFmpeg
-To be bundled as separate `ffmpeg`/`ffprobe` executables, built under the LGPL v2.1+ (no `--enable-gpl`). Build script and source reference will live in `scripts/build-ffmpeg.sh`.
+To be bundled as separate `ffmpeg`/`ffprobe` executables, built under the LGPL v2.1+ (no `--enable-gpl`) by `scripts/build-ffmpeg.sh` from the source pinned in `scripts/ffmpeg.version`. The bundled app will link to the matching source tarball.

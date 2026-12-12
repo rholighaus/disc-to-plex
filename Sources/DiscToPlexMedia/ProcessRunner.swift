@@ -1,0 +1,131 @@
+import Foundation
+
+public struct ProcessResult: Sendable, Equatable {
+    public var exitCode: Int32
+    public var stdout: String
+    /// The last part of stderr (bounded, for error messages and idet summaries).
+    public var stderr: String
+
+    public init(exitCode: Int32, stdout: String, stderr: String) {
+        self.exitCode = exitCode
+        self.stdout = stdout
+        self.stderr = stderr
+    }
+}
+
+public enum ProcessError: Error, Equatable {
+    case launchFailed(String)
+    case nonZeroExit(tool: String, code: Int32, stderrTail: String)
+}
+
+public protocol ProcessRunning: Sendable {
+    /// Runs a tool to completion. `onStdoutLine` receives each stdout line as it arrives.
+    /// Cancelling the calling task terminates the process.
+    func run(_ executable: URL, arguments: [String], onStdoutLine: (@Sendable (String) -> Void)?) async throws -> ProcessResult
+}
+
+extension ProcessRunning {
+    public func run(_ executable: URL, arguments: [String]) async throws -> ProcessResult {
+        try await run(executable, arguments: arguments, onStdoutLine: nil)
+    }
+
+    /// Runs and throws on a non-zero exit.
+    public func runChecked(_ executable: URL, arguments: [String], onStdoutLine: (@Sendable (String) -> Void)? = nil) async throws -> ProcessResult {
+        let result = try await run(executable, arguments: arguments, onStdoutLine: onStdoutLine)
+        guard result.exitCode == 0 else {
+            throw ProcessError.nonZeroExit(tool: executable.lastPathComponent, code: result.exitCode,
+                                           stderrTail: String(result.stderr.suffix(2000)))
+        }
+        return result
+    }
+}
+
+/// Foundation `Process` with line-buffered output and cancellation.
+public struct SystemProcessRunner: ProcessRunning {
+    public init() {}
+
+    public func run(_ executable: URL, arguments: [String], onStdoutLine: (@Sendable (String) -> Void)?) async throws -> ProcessResult {
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = arguments
+        process.standardInput = FileHandle.nullDevice
+        let outPipe = Pipe(), errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+
+        let out = LineCollector(keepLimit: 4_000_000, onLine: onStdoutLine)
+        let err = LineCollector(keepLimit: 256_000, onLine: nil)
+        outPipe.fileHandleForReading.readabilityHandler = { out.consume($0.availableData) }
+        errPipe.fileHandleForReading.readabilityHandler = { err.consume($0.availableData) }
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<ProcessResult, Error>) in
+                process.terminationHandler = { p in
+                    outPipe.fileHandleForReading.readabilityHandler = nil
+                    errPipe.fileHandleForReading.readabilityHandler = nil
+                    // Drain anything left after the handlers stop.
+                    out.consume(outPipe.fileHandleForReading.readDataToEndOfFile())
+                    err.consume(errPipe.fileHandleForReading.readDataToEndOfFile())
+                    out.finish(); err.finish()
+                    cont.resume(returning: ProcessResult(exitCode: p.terminationStatus, stdout: out.text, stderr: err.text))
+                }
+                do {
+                    try process.run()
+                } catch {
+                    process.terminationHandler = nil
+                    cont.resume(throwing: ProcessError.launchFailed("\(executable.path): \(error.localizedDescription)"))
+                }
+            }
+        } onCancel: {
+            if process.isRunning { process.terminate() }
+        }
+    }
+}
+
+/// Splits a byte stream into lines, forwards them, and keeps a bounded tail.
+final class LineCollector: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending = Data()
+    private var kept = ""
+    private let keepLimit: Int
+    private let onLine: (@Sendable (String) -> Void)?
+
+    init(keepLimit: Int, onLine: (@Sendable (String) -> Void)?) {
+        self.keepLimit = keepLimit
+        self.onLine = onLine
+    }
+
+    func consume(_ data: Data) {
+        guard !data.isEmpty else { return }
+        var lines: [String] = []
+        lock.withLock {
+            pending.append(data)
+            while let nl = pending.firstIndex(where: { $0 == 0x0A || $0 == 0x0D }) {
+                let line = String(decoding: pending[pending.startIndex..<nl], as: UTF8.self)
+                pending.removeSubrange(pending.startIndex...nl)
+                if !line.isEmpty { lines.append(line) }
+            }
+            for line in lines { append(line) }
+        }
+        lines.forEach { onLine?($0) }
+    }
+
+    func finish() {
+        var last: String?
+        lock.withLock {
+            if !pending.isEmpty {
+                last = String(decoding: pending, as: UTF8.self)
+                pending.removeAll()
+                append(last!)
+            }
+        }
+        if let last { onLine?(last) }
+    }
+
+    var text: String { lock.withLock { kept } }
+
+    private func append(_ line: String) {
+        kept += line + "\n"
+        if kept.utf8.count > keepLimit { kept = String(kept.suffix(keepLimit / 2)) }
+    }
+}

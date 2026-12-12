@@ -38,3 +38,18 @@ Other dubs and commentary tracks are dropped. Primary language = TMDB original l
 ## Open questions
 - UHD sources are already HEVC. The brief says re-encode by default; copying the video (DV stripped) keeps full quality at ~2–3× the size. Planner supports both via `copyHEVCSources` (default off, per brief).
 - Default VideoToolbox quality (`-q:v`): 65 is a placeholder until calibrated on real discs in Phase 2.
+
+## 2026-12-12: Phase 2 verification (ffmpeg 9.1)
+- `hevc_videotoolbox -profile:v main10` rejects 8-bit input ("Invalid main10 profile with 8 bit input"); `-vf …,format=p010le` fixes it. The command builder always appends it.
+- ffmpeg leaves the video stream's default flag off; we set `-disposition:v:0 default`.
+- Anamorphic DVD (SAR 64:45, DAR 16:9) keeps its aspect through bwdif + VideoToolbox; output is progressive at 720×576/480.
+- `idet` prints one summary per filter instance and the first can be all zeros; the parser takes the last non-empty "Multi frame detection" line.
+- `ffmpeg -h filter=X` exits 0 for unknown filters, so the build script checks `-filters` instead.
+- End-to-end live runs on sample MKVs (in the test suite) produce HEVC Main 10 + EAC3 5.1 (default) + TrueHD, SRT sidecars named for Plex, no leftovers.
+
+## 2026-12-12: dry-run boundary
+Reading never needs dry-run protection: `ffprobe`, `idet` and `makemkvcon info` run in both modes. Every write (tool runs that produce files, mkdir, copy, move, delete, HTTP with side effects, eject) is an `Action` handed to an `ActionPerformer`; `DryRunPerformer` only records. The live performer refuses deletes outside the working folder and never overwrites (copies go to `.partial`, then rename). The pipeline checks the library for the film before starting, so a duplicate fails in seconds, not after the encode.
+
+## Still to verify
+- Building ffmpeg from the pinned source (`scripts/build-ffmpeg.sh`) needs the release tarball's SHA-256 filled in from a signature-checked download.
+- Whether VideoToolbox HEVC works on GitHub's macOS runners; the live tests skip themselves if it doesn't.

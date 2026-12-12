@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  ffmpeg:
+    name: Build ffmpeg (cached)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: vendor/ffmpeg/build
+          key: ffmpeg-${{ runner.os }}-arm64-${{ hashFiles('scripts/ffmpeg.version', 'scripts/build-ffmpeg.sh') }}
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/build-ffmpeg.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-arm64
+          path: vendor/ffmpeg/build/bin
+          retention-days: 7
+
+  test:
+    name: Tests
+    needs: ffmpeg
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ffmpeg-arm64
+          path: vendor/ffmpeg/build/bin
+      - name: Run tests
+        env:
+          DISC_TO_PLEX_FFMPEG: ${{ github.workspace }}/vendor/ffmpeg/build/bin/ffmpeg
+          DISC_TO_PLEX_FFPROBE: ${{ github.workspace }}/vendor/ffmpeg/build/bin/ffprobe
+        run: |
+          chmod +x vendor/ffmpeg/build/bin/*
+          make test

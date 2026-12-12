@@ -5,6 +5,6 @@
 *.xcworkspace/xcuserdata/
 DerivedData/
 /dist/
-/vendor/ffmpeg/build/
+/vendor/ffmpeg/
 .claude/settings.local.json
 .claude/worktrees/

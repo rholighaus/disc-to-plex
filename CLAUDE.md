@@ -12,7 +12,9 @@ Read `docs/BRIEF.md` and `docs/DECISIONS.md` before proposing changes.
 
 ## Layout
 - `Sources/DiscToPlexCore` — pure logic, no side effects. Everything here is unit-tested.
-- `Tests/DiscToPlexCoreTests` — swift-testing; fixtures in `Fixtures/`.
+- `Sources/DiscToPlexMedia` — runs tools and touches files. All writes are `Action`s through an `ActionPerformer` (`DryRunPerformer` / `LivePerformer`).
+- `Tests/…` — swift-testing; fixtures in `Fixtures/`. Media integration tests need ffmpeg (Homebrew locally, `DISC_TO_PLEX_FFMPEG`/`_FFPROBE` override).
+- `scripts/build-ffmpeg.sh` — pinned LGPL arm64 ffmpeg build with feature checks.
 
 ## Commands
 - `make build`, `make test` (the Makefile adds a plugin path that the Command Line Tools need for swift-testing)
