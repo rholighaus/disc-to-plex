@@ -8,3 +8,4 @@ DerivedData/
 /vendor/ffmpeg/
 .claude/settings.local.json
 .claude/worktrees/
+/build/

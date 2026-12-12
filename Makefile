@@ -4,9 +4,16 @@
 TESTING_PLUGINS := $(shell xcode-select -p)/usr/lib/swift/host/plugins/testing
 TEST_FLAGS := $(if $(wildcard $(TESTING_PLUGINS)),-Xswiftc -plugin-path -Xswiftc $(TESTING_PLUGINS))
 
-.PHONY: build test
+.PHONY: build test app run
 build:
 	swift build
 
 test:
 	swift test $(TEST_FLAGS)
+
+# Disc to Plex.app in build/ (ad hoc signed unless CODESIGN_IDENTITY is set).
+app:
+	scripts/make-app.sh
+
+run: app
+	open "build/Disc to Plex.app"

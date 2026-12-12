@@ -70,3 +70,23 @@ Reading never needs dry-run protection: `ffprobe`, `idet` and `makemkvcon info` 
 ## Still to verify (Phase 3)
 - OpenSubtitles request and response shapes come from the public v1 docs; check against the live API once there is an API key (parameter casing, `base_url` on login, the 406 quota reply).
 - OCR quality on real disc subtitles (italics, coloured text, DVD fonts at 720×480), and the MakeMKV attribute ids, in Phase 7.
+
+## 2026-12-12: Phase 4 app
+- **No Xcode project.** The app is an executable target in the Swift package; `scripts/make-app.sh` writes the Info.plist (`LSUIElement`, menu bar only), copies the bundled ffmpeg into `Contents/Resources/bin`, and signs from the inside out (ad hoc by default, Developer ID with hardened runtime when `CODESIGN_IDENTITY` is set). One build system, readable diffs, same commands locally and in CI.
+- **Xcode is needed to build the app**, not only for convenience: in this SDK SwiftUI's `@State`/`@Entry`/`#Preview` are macros whose plugin ships only with Xcode. `@Observable` (Observation) works with the Command Line Tools.
+- **Bundle identifier** `io.github.disctoplex.DiscToPlex` is a placeholder until the repository's owner is settled; Keychain items and notification permission are tied to it, so change it before the first release, not after.
+- **Flow:** disc mounted (DiskArbitration, `IODVDMedia`/`IOBDMedia`) → `makemkvcon info` → TMDB suggestions → title window (Enter confirms) → main title chosen with TMDB's runtime; a picker when several playlists fit → rip → encode/subtitles/copy. One rip and one encode at a time, so the next disc rips while the previous encodes (tested with fakes). Removing a disc cancels its job unless it has already been ripped.
+- **Dry-run and the rip:** a dry-run rip writes no file, so there is nothing to probe; a dry-run job stops after the rip step and says so. Planning from MakeMKV's stream info instead is possible later.
+- **The app's own settings file** (`~/Library/Application Support/Disc to Plex/settings.json`) and a user-requested settings export are written in dry-run too: they are configuration, not media. Secrets go to the Keychain (`KeychainSecretStore`, generic passwords, service "Disc to Plex").
+- **SMB destination** is used once Finder has mounted the share (`smb://host/share/path` → `/Volumes/share/path`); mounting it automatically is Phase 5.
+- **Disc folders and ISOs** can be opened from the menu (VIDEO_TS/BDMV folders, `.iso`); there is no optical drive on the development Mac, and this also serves backups.
+- **Checking the UI:** computer use could not see the menu-bar-only app, so `--snapshot <dir>` renders the views offscreen with sample data (in-memory secrets, throwaway settings, dry-run). All views were checked this way.
+
+### Verified (MakeMKV 2.1.0, this Mac, no drive)
+- Robot mode prints `PRGT:code,id,"name"` (whole operation), `PRGC:…` (current step) and `PRGV:current,total,max` (max 65536); `MSG:code,flags,count,"text",…`; `DRV:` lines for 16 drive slots; `TCOUNT:n`.
+- `makemkvcon info` **exits 0 even when it cannot open the disc** ("Failed to open disc", `TCOUNT:0`). Success is judged by the titles found and, for a rip, by a new non-empty `.mkv` in the output folder.
+- Sources: `dev:/dev/rdiskN`, `file:<folder>`, `iso:<file>`; `--noscan` skips the drive scan for folders.
+
+### Still to verify (Phase 7, needs a drive and discs)
+- DiskArbitration media kinds for UHD discs (expected `IOBDMedia`) and whether the volume is mounted before MakeMKV can read it; UHD detection from `BDMV/index.bdmv` ("INDX0300").
+- MakeMKV's file naming and progress during a real rip, and how it reports an expired evaluation or key.

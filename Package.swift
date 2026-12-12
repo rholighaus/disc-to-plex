@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .library(name: "DiscToPlexCore", targets: ["DiscToPlexCore"]),
         .library(name: "DiscToPlexMedia", targets: ["DiscToPlexMedia"]),
+        .executable(name: "DiscToPlex", targets: ["DiscToPlexApp"]),
     ],
     targets: [
         // Pure decision logic: parsing, identification, title selection,
@@ -14,7 +15,10 @@ let package = Package(
         .target(name: "DiscToPlexCore"),
         // Runs the tools and touches the file system. Every write goes through
         // an ActionPerformer, which has a dry-run implementation.
-        .target(name: "DiscToPlexMedia", dependencies: ["DiscToPlexCore"]),
+        .target(name: "DiscToPlexMedia", dependencies: ["DiscToPlexCore"],
+                linkerSettings: [.linkedFramework("DiskArbitration")]),
+        // The menu-bar app: SwiftUI views over Media. Packaged by scripts/make-app.sh.
+        .executableTarget(name: "DiscToPlexApp", dependencies: ["DiscToPlexMedia"]),
         .testTarget(
             name: "DiscToPlexCoreTests",
             dependencies: ["DiscToPlexCore"],

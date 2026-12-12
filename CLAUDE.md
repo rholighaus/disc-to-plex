@@ -13,8 +13,10 @@ Read `docs/BRIEF.md` and `docs/DECISIONS.md` before proposing changes.
 ## Layout
 - `Sources/DiscToPlexCore` — pure logic, no side effects. Everything here is unit-tested.
 - `Sources/DiscToPlexMedia` — runs tools and touches files. All writes are `Action`s through an `ActionPerformer` (`DryRunPerformer` / `LivePerformer`).
+- `Sources/DiscToPlexApp` — SwiftUI menu-bar app over Media (views, `AppModel`). Keep logic out of it; `--snapshot <dir>` renders the views to PNGs for checking layouts.
 - `Tests/…` — swift-testing; fixtures in `Fixtures/`. Media integration tests need ffmpeg (Homebrew locally, `DISC_TO_PLEX_FFMPEG`/`_FFPROBE` override).
 - `scripts/build-ffmpeg.sh` — pinned LGPL arm64 ffmpeg build with feature checks.
+- `scripts/make-app.sh` — assembles and signs `Disc to Plex.app` (no Xcode project).
 
 ## Commands
-- `make build`, `make test` (the Makefile adds a plugin path that the Command Line Tools need for swift-testing)
+- `make build`, `make test`, `make app`, `make run` (the Makefile adds a plugin path that the Command Line Tools need for swift-testing)
