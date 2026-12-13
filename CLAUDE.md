@@ -12,7 +12,7 @@ Read `docs/BRIEF.md` and `docs/DECISIONS.md` before proposing changes.
 
 ## Layout
 - `Sources/DiscToPlexCore` — pure logic, no side effects. Everything here is unit-tested.
-- `Sources/DiscToPlexMedia` — runs tools and touches files. All writes are `Action`s through an `ActionPerformer` (`DryRunPerformer` / `LivePerformer`).
+- `Sources/DiscToPlexMedia` — runs tools and touches files. All writes are `Action`s through an `ActionPerformer` (`DryRunPerformer` / `LivePerformer`). SMB mounting (`SMBMounter`, NetFS), Plex sign-in (`PlexAccount`), scan and webhook (`LibraryUpdater`). Eject only ever targets optical media.
 - `Sources/DiscToPlexApp` — SwiftUI menu-bar app over Media (views, `AppModel`). Keep logic out of it; `--snapshot <dir>` renders the views to PNGs for checking layouts.
 - `Tests/…` — swift-testing; fixtures in `Fixtures/`. Media integration tests need ffmpeg (Homebrew locally, `DISC_TO_PLEX_FFMPEG`/`_FFPROBE` override).
 - `scripts/build-ffmpeg.sh` — pinned LGPL arm64 ffmpeg build with feature checks.

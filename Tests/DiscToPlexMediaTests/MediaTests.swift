@@ -143,7 +143,7 @@ struct PerformerTests {
     @Test func actionDescriptionsAreReadable() {
         let a = Action.runTool(.ffmpeg, arguments: ["-i", "in file.mkv"], writes: [URL(fileURLWithPath: "/w/out.mkv")])
         #expect(a.description == "run ffmpeg -i 'in file.mkv'  → writes /w/out.mkv")
-        #expect(Action.http(method: "POST", url: URL(string: "http://x/?token=secret")!, redactedURL: "http://x/?token=…").description == "POST http://x/?token=…")
+        #expect(Action.http(HTTPRequest(method: "POST", url: URL(string: "http://x/?token=secret")!)).description == "POST http://x/?…")
     }
 }
 

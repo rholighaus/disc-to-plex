@@ -78,26 +78,50 @@ struct AppSupportTests {
         #expect(store.load().behaviour.dryRun)                      // unreadable → defaults
     }
 
-    @Test func smbDestinationMapsToVolumes() throws {
-        let volumes = try makeTempDir()
-        try FileManager.default.createDirectory(at: volumes.appending(path: "media/Plex Films"), withIntermediateDirectories: true)
-        var d = Settings.Destination()
-        d.smbURL = "smb://nas.example/media/Plex%20Films"
-        #expect(try Paths.destinationRoot(d, volumesFolder: volumes).get().path.hasSuffix("media/Plex Films"))
-        d.smbURL = "smb://nas.example/other"
-        #expect(Paths.destinationRoot(d, volumesFolder: volumes) == .failure(.notMounted("other")))
-        d.smbURL = "https://nas.example/media"
-        #expect(Paths.destinationRoot(d, volumesFolder: volumes) == .failure(.notConfigured))
+    struct FakeMounter: SMBMounting {
+        var mounted: URL?
+        var mountTo: URL?
+        func mountPoint(for share: SMBShare) -> URL? { mounted }
+        func mount(_ share: SMBShare) async throws -> URL {
+            if let mounted { return mounted }
+            guard let mountTo else { throw MountError.failed(share: share.share, status: 64) }
+            return mountTo
+        }
     }
 
-    @Test func localDestination() throws {
+    @Test func smbDestinationUsesTheMountPoint() async throws {
+        let volume = try makeTempDir()
+        try FileManager.default.createDirectory(at: volume.appending(path: "Plex Films"), withIntermediateDirectories: true)
+        var d = Settings.Destination()
+        d.smbURL = "smb://nas.example/media/Plex%20Films"
+        #expect(try Destination(d, mounter: FakeMounter(mounted: volume)).status.get() == volume.appending(path: "Plex Films"))
+        // Not mounted: not a problem for the menu, and mounted when a job needs it.
+        let unmounted = Destination(d, mounter: FakeMounter(mounted: nil, mountTo: volume))
+        #expect(unmounted.status == .failure(.notMounted("media")))
+        #expect(!DestinationError.notMounted("media").isProblem)
+        #expect(try await unmounted.root() == volume.appending(path: "Plex Films"))
+        await #expect(throws: DestinationError.self) { try await Destination(d, mounter: FakeMounter()).root() }
+        d.smbURL = "https://nas.example/media"
+        #expect(Destination(d, mounter: FakeMounter()).status == .failure(.notConfigured))
+    }
+
+    @Test func localDestination() async throws {
         var d = Settings.Destination()
         d.kind = .local
-        #expect(Paths.destinationRoot(d) == .failure(.notConfigured))
+        #expect(Destination(d).status == .failure(.notConfigured))
         let dir = try makeTempDir()
         d.localPath = dir.path
-        #expect(try Paths.destinationRoot(d).get() == dir)
+        #expect(try Destination(d).status.get() == dir)
+        #expect(try await Destination(d).root() == dir)
         d.localPath = dir.appending(path: "missing").path
-        #expect(Paths.destinationRoot(d) == .failure(.missingFolder(dir.appending(path: "missing").path)))
+        #expect(Destination(d).status == .failure(.missingFolder(dir.appending(path: "missing").path)))
+    }
+
+    /// Real NetFS call against a name that can't resolve, without any dialog.
+    @Test func mountingAnUnknownServerFails() async throws {
+        let share = try #require(SMBShare("smb://disc-to-plex-test.invalid/media"))
+        let mounter = SMBMounter(allowUI: false)
+        #expect(mounter.mountPoint(for: share) == nil)
+        await #expect(throws: MountError.self) { try await mounter.mount(share) }
     }
 }

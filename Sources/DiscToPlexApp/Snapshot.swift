@@ -33,6 +33,7 @@ enum Snapshot {
         try render(EncodingSettings(settings: .constant(AppSettings().encoding)).frame(width: 560), to: folder.appending(path: "settings-encoding.png"))
         try render(SubtitleSettings(settings: .constant(AppSettings().subtitles)).frame(width: 560), to: folder.appending(path: "settings-subtitles.png"))
         try render(AccountSettings(secrets: secrets).frame(width: 560), to: folder.appending(path: "settings-accounts.png"))
+        try render(PlexSettings(model: model).frame(width: 560), to: folder.appending(path: "settings-plex.png"))
         try? FileManager.default.removeItem(at: temp)
     }
 

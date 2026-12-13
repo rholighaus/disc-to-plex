@@ -28,14 +28,28 @@ public struct JobServices: Sendable {
     public var lookup: TitleLookup?
     public var performer: ActionPerformer
     public var config: PipelineConfig
+    /// Mounts the share if needed; its answer replaces `config.destinationRoot`.
+    public var destination: DestinationResolving
+    /// Plex scan and Home Assistant; nil to skip both.
+    public var library: LibraryNotifying?
 
-    public init(reader: DiscReading, processor: FilmProcessing, lookup: TitleLookup?, performer: ActionPerformer, config: PipelineConfig) {
+    public init(reader: DiscReading, processor: FilmProcessing, lookup: TitleLookup?, performer: ActionPerformer, config: PipelineConfig,
+                destination: DestinationResolving? = nil, library: LibraryNotifying? = nil) {
         self.reader = reader
         self.processor = processor
         self.lookup = lookup
         self.performer = performer
         self.config = config
+        self.destination = destination ?? FixedDestination(config.destinationRoot)
+        self.library = library
     }
+}
+
+/// A destination that is already there (tests, snapshots).
+public struct FixedDestination: DestinationResolving {
+    let url: URL
+    public init(_ url: URL) { self.url = url }
+    public func root() async throws -> URL { url }
 }
 
 // MARK: - Job
@@ -223,6 +237,23 @@ public final class JobQueue {
 
     private func rip(_ job: Job) async {
         guard let title = job.title, let movie = job.movie else { return }
+        // Connect to the library first (mounting the share, in dry-run too) and stop a
+        // duplicate before the rip rather than after the encode.
+        job.step = "Checking the library"
+        do {
+            let root = try await job.services.destination.root()
+            let existing = root.appending(path: job.services.config.settings.naming.moviePath(title: movie.title, year: movie.year, tmdbID: movie.id))
+            if FileManager.default.fileExists(atPath: existing.path) {
+                guard job.state == .ripping else { return }
+                set(job, .failed("Already in the library: \(existing.path)"))
+                return
+            }
+        } catch {
+            guard job.state == .ripping else { return }
+            set(job, .failed("Library unavailable: \(error)"))
+            return
+        }
+        guard job.state == .ripping else { return }
         job.step = "Ripping title \(title.index) (\(title.formattedDuration))"
         job.progress = 0
         let folder = job.services.config.workingFolder.appending(path: "rip-\(movie.id)-\(job.id.uuidString.prefix(8))")
@@ -232,6 +263,7 @@ public final class JobQueue {
             job.rippedFile = file
             job.progress = nil
             set(job, .waitingToProcess)
+            await ejectIfWanted(job)
         } catch {
             guard job.state == .ripping else { return }
             set(job, .failed("Rip failed: \(error)"))
@@ -247,10 +279,20 @@ public final class JobQueue {
             set(job, .done)
             return
         }
+        job.step = "Connecting to the library"
+        var config = services.config
+        do {
+            config.destinationRoot = try await services.destination.root()
+        } catch {
+            guard job.state == .processing else { return }
+            set(job, .failed("Library unavailable: \(error)"))
+            return
+        }
+        guard job.state == .processing else { return }
         job.step = "Processing"
         let filmJob = FilmJob(rippedFile: file, movie: movie, discKind: job.discInfo?.kind ?? job.disc.kind)
         do {
-            let report = try await services.processor.run(filmJob, config: services.config, onEvent: { event in
+            let report = try await services.processor.run(filmJob, config: config, onEvent: { event in
                 Task { @MainActor in Self.apply(event, to: job) }
             })
             guard job.state == .processing else { return }
@@ -258,6 +300,11 @@ public final class JobQueue {
             job.notes += report.notes
             if !services.config.settings.behaviour.keepTempFiles {
                 try? await services.performer.perform(.remove(file.deletingLastPathComponent()))
+            }
+            if let library = services.library {
+                job.step = "Updating Plex"
+                job.progress = nil
+                job.notes += await library.filmAdded(movie: movie, videoPath: report.videoPath)
             }
             job.progress = nil
             set(job, .done)
@@ -273,6 +320,25 @@ public final class JobQueue {
         job.state = state
         if state.isFinished { tasks[job.id] = nil }
         if state.isFinished || state.needsUser { onChange?(job) }
+        if case .failed(let reason) = state, let library = job.services.library {
+            let movie = job.movie, label = job.displayName
+            Task {
+                let notes = await library.jobFailed(movie: movie, label: label, reason: reason)
+                job.notes += notes
+            }
+        }
+    }
+
+    /// Ejects a real disc once it is ripped, so the next one can go in while this one encodes.
+    private func ejectIfWanted(_ job: Job) async {
+        guard job.services.config.settings.behaviour.ejectWhenDone, case .device = job.disc.source,
+              let device = job.disc.bsdName else { return }
+        do {
+            try await job.services.performer.perform(.eject(device: device))
+            if job.isDryRun { job.notes.append("Dry run: would eject the disc.") }
+        } catch {
+            job.notes.append("Could not eject the disc: \(error)")
+        }
     }
 
     private func progressSink(_ job: Job) -> @Sendable (RipProgress) -> Void {

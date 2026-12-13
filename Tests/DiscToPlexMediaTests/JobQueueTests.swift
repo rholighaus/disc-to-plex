@@ -44,6 +44,13 @@ struct FakeLookup: TitleLookup {
     }
 }
 
+/// Never eject in tests: the fake discs use names like disk4, which are real devices on a Mac.
+func testSettings() -> Settings {
+    var s = Settings()
+    s.behaviour.ejectWhenDone = false
+    return s
+}
+
 @MainActor
 func waitUntil(_ condition: @MainActor () -> Bool, timeout: Duration = .seconds(5)) async throws {
     let deadline = ContinuousClock.now + timeout
@@ -55,12 +62,12 @@ func waitUntil(_ condition: @MainActor () -> Bool, timeout: Duration = .seconds(
 
 @Suite("JobQueue", .serialized) @MainActor
 struct JobQueueTests {
-    let disc = DetectedDisc(bsdName: "disk4", volumeLabel: "SAMPLE_FILM", kind: .bluray, source: .device("/dev/rdisk4"))
+    let disc = DetectedDisc(bsdName: "disktest4", volumeLabel: "SAMPLE_FILM", kind: .bluray, source: .device("/dev/rdisktest4"))
 
     func queue(reader: FakeReader = FakeReader(), processor: FilmProcessing = GatedProcessor(), dryRun: Bool = false,
                lookup: TitleLookup? = FakeLookup()) throws -> JobQueue {
         let root = try makeTempDir("queue")
-        let config = PipelineConfig(settings: Settings(), destinationRoot: root.appending(path: "lib"), workingFolder: root.appending(path: "work"))
+        let config = PipelineConfig(settings: testSettings(), destinationRoot: root.appending(path: "lib"), workingFolder: root.appending(path: "work"))
         let performer: ActionPerformer = dryRun ? DryRunPerformer() : LivePerformer(removableRoots: [config.workingFolder])
         return JobQueue { JobServices(reader: reader, processor: processor, lookup: lookup, performer: performer, config: config) }
     }
@@ -94,7 +101,7 @@ struct JobQueueTests {
         let processor = GatedProcessor()
         let q = try queue(processor: processor)
         let first = q.add(disc)
-        let second = q.add(DetectedDisc(bsdName: "disk5", volumeLabel: "OTHER", kind: .dvd, source: .device("/dev/rdisk5")))
+        let second = q.add(DetectedDisc(bsdName: "disktest5", volumeLabel: "OTHER", kind: .dvd, source: .device("/dev/rdisktest5")))
         try await waitUntil { first.state == .needsConfirmation && second.state == .needsConfirmation }
         q.confirm(first, movie: movie(1))
         q.confirm(second, movie: movie(2))
@@ -134,7 +141,7 @@ struct JobQueueTests {
             }
         }
         let root = try makeTempDir("queue-dry")
-        let config = PipelineConfig(settings: Settings(), destinationRoot: root.appending(path: "lib"), workingFolder: root.appending(path: "work"))
+        let config = PipelineConfig(settings: testSettings(), destinationRoot: root.appending(path: "lib"), workingFolder: root.appending(path: "work"))
         let q = JobQueue { JobServices(reader: NoFileReader(), processor: GatedProcessor(), lookup: nil, performer: DryRunPerformer(), config: config) }
         let job = q.add(disc)
         try await waitUntil { job.state == .needsConfirmation }
@@ -154,5 +161,103 @@ struct JobQueueTests {
         #expect(job.state == .cancelled)
         q.removeFinished()
         #expect(q.jobs.isEmpty)
+    }
+}
+
+/// Records what the queue hands to the library step.
+final class RecordingLibrary: LibraryNotifying, @unchecked Sendable {
+    let lock = NSLock()
+    var added: [Int] = []
+    var failed: [String] = []
+    func filmAdded(movie: TMDBMovie, videoPath: URL) async -> [String] {
+        lock.withLock { added.append(movie.id) }
+        return ["library updated"]
+    }
+    func jobFailed(movie: TMDBMovie?, label: String, reason: String) async -> [String] {
+        lock.withLock { failed.append(reason) }
+        return ["webhook sent"]
+    }
+}
+
+struct FailingDestination: DestinationResolving {
+    func root() async throws -> URL { throw DestinationError.mountFailed("server is off") }
+}
+
+@Suite("JobQueue library steps", .serialized) @MainActor
+struct JobQueueLibraryTests {
+    let disc = DetectedDisc(bsdName: "disktest4", volumeLabel: "SAMPLE_FILM", kind: .bluray, source: .device("/dev/rdisktest4"))
+    let film = TMDBMovie(id: 9, title: "Film", releaseDate: "2020-01-01", runtime: 100)
+
+    func services(_ root: URL, settings: Settings = testSettings(), performer: ActionPerformer? = nil,
+                  destination: DestinationResolving? = nil, library: LibraryNotifying?, processor: FilmProcessing = GatedProcessor()) -> JobServices {
+        let config = PipelineConfig(settings: settings, destinationRoot: root.appending(path: "lib"), workingFolder: root.appending(path: "work"))
+        return JobServices(reader: FakeReader(), processor: processor, lookup: nil,
+                           performer: performer ?? LivePerformer(removableRoots: [config.workingFolder]), config: config,
+                           destination: destination, library: library)
+    }
+
+    @Test func ejectsAfterTheRipWhenWanted() async throws {
+        let root = try makeTempDir("eject")
+        var settings = testSettings()
+        settings.behaviour.ejectWhenDone = true
+        let log = ActionLog()
+        let q = JobQueue { self.services(root, settings: settings, performer: DryRunPerformer(log: log), library: nil) }
+        let job = q.add(disc)
+        try await waitUntil { job.state == .needsConfirmation }
+        q.confirm(job, movie: film)
+        try await waitUntil { job.notes.contains("Dry run: would eject the disc.") }
+        #expect(log.actions.contains(.eject(device: "disktest4")))
+
+        // Disc folders and ISOs are never ejected.
+        let folderLog = ActionLog()
+        let q2 = JobQueue { self.services(root, settings: settings, performer: DryRunPerformer(log: folderLog), library: nil) }
+        let folderJob = q2.add(DetectedDisc(bsdName: nil, volumeLabel: "BACKUP", kind: .dvd, source: .folder("/tmp/BACKUP")))
+        try await waitUntil { folderJob.state == .needsConfirmation }
+        q2.confirm(folderJob, movie: film)
+        try await waitUntil { folderJob.state == .processing }
+        #expect(!folderLog.actions.contains { if case .eject = $0 { return true } else { return false } })
+    }
+
+    @Test func duplicateIsStoppedBeforeTheRip() async throws {
+        let root = try makeTempDir("dup")
+        let existing = root.appending(path: "lib").appending(path: testSettings().naming.moviePath(title: "Film", year: 2020, tmdbID: 9))
+        try FileManager.default.createDirectory(at: existing.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([1]).write(to: existing)
+        let library = RecordingLibrary()
+        let q = JobQueue { self.services(root, library: library) }
+        let job = q.add(disc)
+        try await waitUntil { job.state == .needsConfirmation }
+        q.confirm(job, movie: film)
+        try await waitUntil { job.state.isFinished }
+        guard case .failed(let reason) = job.state else { Issue.record("expected failure"); return }
+        #expect(reason.hasPrefix("Already in the library"))
+        #expect(job.rippedFile == nil)
+        try await waitUntil { job.notes.contains("webhook sent") }
+        #expect(library.failed.count == 1)
+    }
+
+    @Test func unreachableLibraryFailsBeforeTheRip() async throws {
+        let root = try makeTempDir("nolib")
+        let q = JobQueue { self.services(root, destination: FailingDestination(), library: nil) }
+        let job = q.add(disc)
+        try await waitUntil { job.state == .needsConfirmation }
+        q.confirm(job, movie: film)
+        try await waitUntil { job.state.isFinished }
+        #expect(job.state == .failed("Library unavailable: server is off"))
+    }
+
+    @Test func libraryIsUpdatedAfterProcessing() async throws {
+        let root = try makeTempDir("libdone")
+        let processor = GatedProcessor()
+        let library = RecordingLibrary()
+        let q = JobQueue { self.services(root, library: library, processor: processor) }
+        let job = q.add(disc)
+        try await waitUntil { job.state == .needsConfirmation }
+        q.confirm(job, movie: film)
+        try await waitUntil { job.state == .processing && !processor.startedIDs.isEmpty }
+        processor.releaseAll()
+        try await waitUntil { job.state == .done }
+        #expect(library.added == [9])
+        #expect(job.notes.suffix(2) == ["processed 9", "library updated"])
     }
 }

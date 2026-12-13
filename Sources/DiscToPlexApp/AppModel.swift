@@ -16,6 +16,7 @@ final class AppModel {
     var wantsTitleWindow = false
 
     let queue: JobQueue
+    let plex: PlexAccount
     @ObservationIgnored let secrets: SecretStore
     @ObservationIgnored private let store: SettingsStore
     @ObservationIgnored private var watcher: DiscWatcher?
@@ -29,6 +30,7 @@ final class AppModel {
         self.secrets = secrets
         let loaded = store.load()
         settings = loaded
+        plex = PlexAccount(secrets: secrets)
         // The queue asks for services per job; they are built from the settings at that time.
         let factory = ServicesFactory()
         queue = JobQueue { factory.make!() }
@@ -52,11 +54,11 @@ final class AppModel {
 
     // MARK: Status
 
-    var destination: Result<URL, DestinationError> { Paths.destinationRoot(settings.destination) }
+    var destination: Result<URL, DestinationError> { Destination(settings.destination).status }
 
     var problems: [String] {
         var p = tools.problems
-        if case .failure(let e) = destination { p.append(e.description) }
+        if case .failure(let e) = destination, e.isProblem { p.append(e.description) }
         if (try? secrets.get(.tmdbCredential)) == nil { p.append("No TMDB key: titles can't be looked up. Add one in Settings → Accounts.") }
         return p
     }
@@ -110,11 +112,41 @@ final class AppModel {
         }
     }
 
+    /// Settings → "Connect": mounts the share now (macOS may ask for the password).
+    func connectDestination() async -> String {
+        do {
+            let root = try await Destination(settings.destination).root()
+            return "Connected: films go to \(root.appending(path: settings.destination.moviesFolder).path)"
+        } catch {
+            return "\(error)"
+        }
+    }
+
+    var homeAssistantURL: URL? {
+        ((try? secrets.get(.homeAssistantWebhookURL)) ?? nil).flatMap { try? HomeAssistantWebhook.validate($0) }
+    }
+
+    /// Settings → "Send test": the one webhook call made outside a job, and in dry-run too,
+    /// because the user asked for it.
+    func sendHomeAssistantTest() async -> String {
+        guard let url = homeAssistantURL else { return HomeAssistantWebhook.URLError.invalid.description }
+        do {
+            let request = try HomeAssistantWebhook.request(url: url, event: .init(event: .test, title: "Test from Disc to Plex", dryRun: settings.behaviour.dryRun))
+            let (_, response) = try await HTTPTransports.urlSession(request.urlRequest)
+            return (200..<300).contains(response.statusCode)
+                ? "Home Assistant answered \(response.statusCode). It answers 200 even for unknown webhook ids, so check that your automation ran."
+                : "Home Assistant answered HTTP \(response.statusCode)."
+        } catch {
+            return "Could not reach Home Assistant: \(error.localizedDescription)"
+        }
+    }
+
     // MARK: Services
 
     private func makeServices() -> JobServices {
         let s = settings
         let working = Paths.workingFolder(s.behaviour)
+        // The real root comes from `destination` when the job reaches the library.
         let root = (try? destination.get()) ?? URL(filePath: "/Volumes/Disc to Plex destination unavailable")
         let config = PipelineConfig(settings: s, destinationRoot: root, workingFolder: working)
         let log = ActionLog()
@@ -125,8 +157,12 @@ final class AppModel {
             TitleIdentifier(tmdb: TMDBClient(credential: $0))
         }
         let pipeline = FilmPipeline(performer: performer, log: log, downloader: OpenSubtitlesService.fromSecrets(secrets))
+        let library = LibraryUpdater(performer: performer, plex: PlexTarget.from(s.plex, secrets: secrets),
+                                     webhook: s.behaviour.notifyHomeAssistant ? homeAssistantURL : nil,
+                                     moviesFolder: s.destination.moviesFolder)
         return JobServices(reader: DiscRipper(performer: performer), processor: pipeline,
-                           lookup: lookup, performer: performer, config: config)
+                           lookup: lookup, performer: performer, config: config,
+                           destination: Destination(s.destination), library: library)
     }
 
     private func saveSettings() {

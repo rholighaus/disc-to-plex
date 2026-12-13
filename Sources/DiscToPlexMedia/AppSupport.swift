@@ -27,40 +27,75 @@ public struct SettingsStore: Sendable {
 
 public enum DestinationError: Error, Equatable, CustomStringConvertible {
     case notConfigured
+    /// Not an error for a job: the share is mounted when a film needs it.
     case notMounted(String)
     case missingFolder(String)
+    case mountFailed(String)
 
     public var description: String {
         switch self {
         case .notConfigured: return "No destination set in Settings."
-        case .notMounted(let share): return "The share \(share) is not mounted. Mount it in Finder (automatic mounting comes in a later version)."
+        case .notMounted(let share): return "The share \(share) is not mounted yet; it is connected when a film is copied."
         case .missingFolder(let path): return "The folder \(path) does not exist."
+        case .mountFailed(let reason): return reason
         }
+    }
+
+    /// Whether this stops a job (an unmounted share doesn't).
+    public var isProblem: Bool {
+        if case .notMounted = self { return false }
+        return true
+    }
+}
+
+public protocol DestinationResolving: Sendable {
+    /// The library root, mounting the share if needed.
+    func root() async throws -> URL
+}
+
+/// Where `Movies/…` goes: a local folder, or a folder on an SMB share.
+public struct Destination: DestinationResolving {
+    public let settings: Settings.Destination
+    let mounter: SMBMounting
+    public init(_ settings: Settings.Destination, mounter: SMBMounting = SMBMounter()) {
+        self.settings = settings
+        self.mounter = mounter
+    }
+
+    /// Current state without mounting anything (for the menu and Settings).
+    public var status: Result<URL, DestinationError> {
+        switch settings.kind {
+        case .local: return local()
+        case .smb:
+            guard let share = SMBShare(settings.smbURL) else { return .failure(.notConfigured) }
+            guard let mount = mounter.mountPoint(for: share) else { return .failure(.notMounted(share.share)) }
+            return existing(share.root(in: mount))
+        }
+    }
+
+    public func root() async throws -> URL {
+        switch settings.kind {
+        case .local: return try local().get()
+        case .smb:
+            guard let share = SMBShare(settings.smbURL) else { throw DestinationError.notConfigured }
+            let mount: URL
+            do { mount = try await mounter.mount(share) }
+            catch { throw DestinationError.mountFailed(String(describing: error)) }
+            return try existing(share.root(in: mount)).get()
+        }
+    }
+
+    private func local() -> Result<URL, DestinationError> {
+        guard !settings.localPath.isEmpty else { return .failure(.notConfigured) }
+        return existing(URL(filePath: (settings.localPath as NSString).expandingTildeInPath))
+    }
+
+    private func existing(_ url: URL) -> Result<URL, DestinationError> {
+        FileManager.default.fileExists(atPath: url.path) ? .success(url) : .failure(.missingFolder(url.path))
     }
 }
 
 public enum Paths {
-    /// Library root that `Movies/…` goes under.
-    public static func destinationRoot(_ d: Settings.Destination, volumesFolder: URL = URL(filePath: "/Volumes"),
-                                       fileManager: FileManager = .default) -> Result<URL, DestinationError> {
-        switch d.kind {
-        case .local:
-            guard !d.localPath.isEmpty else { return .failure(.notConfigured) }
-            let url = URL(filePath: (d.localPath as NSString).expandingTildeInPath)
-            return fileManager.fileExists(atPath: url.path) ? .success(url) : .failure(.missingFolder(url.path))
-        case .smb:
-            // smb://host/share/sub/path → /Volumes/share/sub/path once Finder has mounted it.
-            guard let url = URL(string: d.smbURL), url.scheme?.lowercased() == "smb", url.host() != nil else {
-                return .failure(.notConfigured)
-            }
-            let parts = url.path().split(separator: "/").map { $0.removingPercentEncoding ?? String($0) }
-            guard let share = parts.first else { return .failure(.notConfigured) }
-            let mount = volumesFolder.appending(path: share)
-            guard fileManager.fileExists(atPath: mount.path) else { return .failure(.notMounted(share)) }
-            return .success(parts.dropFirst().reduce(mount) { $0.appending(path: $1) })
-        }
-    }
-
     public static func workingFolder(_ b: Settings.Behaviour) -> URL {
         b.workingFolder.isEmpty
             ? FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0].appending(path: "Disc to Plex")

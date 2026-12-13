@@ -32,6 +32,9 @@ public struct Settings: Codable, Sendable, Equatable {
         public var serverURL = ""
         /// Library section to scan; chosen after sign-in.
         public var librarySectionID: String?
+        /// Shown in Settings; chosen with the library.
+        public var serverName = ""
+        public var libraryTitle = ""
         public init() {}
     }
 
@@ -132,6 +135,8 @@ public enum SettingsFile {
 public enum SecretKey: String, CaseIterable, Sendable {
     case tmdbCredential
     case plexToken
+    /// The chosen server's own access token (from plex.tv resources).
+    case plexServerToken
     case plexClientIdentifier
     case openSubtitlesAPIKey
     case openSubtitlesUsername
@@ -181,6 +186,8 @@ extension Settings.Plex {
         self.init()
         serverURL = c.value(.serverURL, or: d.serverURL)
         librarySectionID = c.value(.librarySectionID, or: d.librarySectionID)
+        serverName = c.value(.serverName, or: d.serverName)
+        libraryTitle = c.value(.libraryTitle, or: d.libraryTitle)
     }
 }
 

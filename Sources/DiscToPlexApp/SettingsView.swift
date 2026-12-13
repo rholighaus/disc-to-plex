@@ -10,6 +10,7 @@ struct SettingsView: View {
             GeneralSettings(model: model).tabItem { Label("General", systemImage: "gearshape") }
             EncodingSettings(settings: $model.settings.encoding).tabItem { Label("Encoding", systemImage: "film") }
             SubtitleSettings(settings: $model.settings.subtitles).tabItem { Label("Subtitles", systemImage: "captions.bubble") }
+            PlexSettings(model: model).tabItem { Label("Plex", systemImage: "play.rectangle") }
             AccountSettings(secrets: model.secrets).tabItem { Label("Accounts", systemImage: "key") }
         }
         .frame(width: 560)
@@ -34,14 +35,18 @@ struct GeneralSettings: View {
                 }
                 if model.settings.destination.kind == .smb {
                     TextField("Share", text: $model.settings.destination.smbURL, prompt: Text("smb://server/share"))
+                    ConnectRow(model: model)
                 } else {
                     PathField(title: "Folder", path: $model.settings.destination.localPath)
                 }
                 TextField("Movies folder", text: $model.settings.destination.moviesFolder)
                 switch model.destination {
                 case .success(let url): Text("Films go to \(url.appending(path: model.settings.destination.moviesFolder).path)").font(.caption).foregroundStyle(.secondary)
-                case .failure(let error): Text(error.description).font(.caption).foregroundStyle(.orange)
+                case .failure(let error): Text(error.description).font(.caption).foregroundStyle(error.isProblem ? .orange : .secondary)
                 }
+            }
+            Section("When a disc is done") {
+                Toggle("Eject the disc once it is ripped", isOn: $model.settings.behaviour.ejectWhenDone)
             }
             Section("Working folder") {
                 PathField(title: "Folder", path: $model.settings.behaviour.workingFolder,
@@ -59,6 +64,25 @@ struct GeneralSettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+struct ConnectRow: View {
+    let model: AppModel
+    @State private var result: String?
+    @State private var busy = false
+
+    var body: some View {
+        HStack {
+            Button("Connect") {
+                busy = true
+                Task { result = await model.connectDestination(); busy = false }
+            }
+            .disabled(busy || model.settings.destination.smbURL.isEmpty)
+            if busy { ProgressView().controlSize(.small) }
+            if let result { Text(result).font(.caption).foregroundStyle(.secondary).lineLimit(3) }
+            Spacer()
+        }
     }
 }
 
@@ -155,7 +179,7 @@ struct AccountSettings: View {
                     }
                 }
             } footer: {
-                Text("Get a TMDB key at themoviedb.org/settings/api and an OpenSubtitles key at opensubtitles.com/consumers. Plex sign-in and Home Assistant come in a later version.")
+                Text("Get a TMDB key at themoviedb.org/settings/api and an OpenSubtitles key at opensubtitles.com/consumers. Plex sign-in is under Plex.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             HStack {
@@ -187,6 +211,142 @@ struct AccountSettings: View {
             saved = true
         } catch {
             self.error = "Keychain error: \(error)"
+        }
+    }
+}
+
+/// Plex sign-in, server and library, and the Home Assistant webhook.
+struct PlexSettings: View {
+    @Bindable var model: AppModel
+    @State private var webhook = ""
+    @State private var webhookResult: String?
+    @State private var sending = false
+
+    private var account: PlexAccount { model.plex }
+
+    var body: some View {
+        Form {
+            Section("Plex account") {
+                switch account.state {
+                case .signedOut, .failed:
+                    HStack {
+                        Button("Sign in with Plex…") { account.signIn { NSWorkspace.shared.open($0) } }
+                        Spacer()
+                    }
+                    if case .failed(let reason) = account.state { Text(reason).font(.caption).foregroundStyle(.orange) }
+                    Text("Opens plex.tv in your browser. Approve Disc to Plex there and come back; no token to copy.")
+                        .font(.caption).foregroundStyle(.secondary)
+                case .checking:
+                    ProgressView().controlSize(.small)
+                case .waiting(let url):
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text("Waiting for you to approve in the browser…")
+                        Spacer()
+                        Button("Open Again") { NSWorkspace.shared.open(url) }
+                        Button("Cancel") { account.cancelSignIn() }
+                    }
+                case .signedIn(let name):
+                    HStack {
+                        Text("Signed in as \(name)")
+                        Spacer()
+                        Button("Sign Out") {
+                            account.signOut()
+                            model.settings.plex.librarySectionID = nil
+                            model.settings.plex.libraryTitle = ""
+                        }
+                    }
+                }
+            }
+            if case .signedIn = account.state {
+                Section("Server and library") {
+                    if !account.servers.isEmpty {
+                        Picker("Server", selection: Binding(
+                            get: { account.servers.first { $0.name == model.settings.plex.serverName }?.id ?? "" },
+                            set: { id in
+                                guard let server = account.servers.first(where: { $0.id == id }) else { return }
+                                Task {
+                                    if let url = await account.choose(server) {
+                                        model.settings.plex.serverName = server.name
+                                        model.settings.plex.serverURL = url.absoluteString
+                                    }
+                                }
+                            })) {
+                            if model.settings.plex.serverName.isEmpty { Text("Choose…").tag("") }
+                            ForEach(account.servers) { Text($0.name).tag($0.id) }
+                        }
+                    }
+                    HStack {
+                        TextField("Address", text: $model.settings.plex.serverURL, prompt: Text("http://server:32400"))
+                        Button("Load Libraries") {
+                            if let url = URL(string: model.settings.plex.serverURL) { Task { await account.loadSections(server: url) } }
+                        }
+                        .disabled(URL(string: model.settings.plex.serverURL)?.host() == nil)
+                    }
+                    Picker("Film library", selection: Binding(
+                        get: { model.settings.plex.librarySectionID ?? "" },
+                        set: { id in
+                            model.settings.plex.librarySectionID = id.isEmpty ? nil : id
+                            model.settings.plex.libraryTitle = account.sections.first { $0.id == id }?.title ?? ""
+                        })) {
+                        Text("None").tag("")
+                        if let id = model.settings.plex.librarySectionID, !account.sections.contains(where: { $0.id == id }) {
+                            Text(model.settings.plex.libraryTitle.isEmpty ? "Library \(id)" : model.settings.plex.libraryTitle).tag(id)
+                        }
+                        ForEach(account.sections) { section in
+                            Text(section.title + (section.locations.isEmpty ? "" : "  (" + section.locations.joined(separator: ", ") + ")")).tag(section.id)
+                        }
+                    }
+                    if account.busy { ProgressView().controlSize(.small) }
+                    if let message = account.message { Text(message).font(.caption).foregroundStyle(.secondary) }
+                    Text("After copying, Plex scans just the film's folder when a library folder is named like your Movies folder (\(model.settings.destination.moviesFolder)); otherwise the whole library.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Section("Home Assistant") {
+                Toggle("Tell Home Assistant when a film is done or fails", isOn: $model.settings.behaviour.notifyHomeAssistant)
+                SecureField("Webhook URL", text: $webhook, prompt: Text("http://homeassistant.local:8123/api/webhook/…"))
+                    .onSubmit(saveWebhook)
+                HStack {
+                    Button("Save") { saveWebhook() }
+                    Button("Send Test") {
+                        saveWebhook()
+                        sending = true
+                        Task { webhookResult = await model.sendHomeAssistantTest(); sending = false }
+                    }
+                    .disabled(sending || webhook.isEmpty)
+                    if sending { ProgressView().controlSize(.small) }
+                    Spacer()
+                }
+                if let webhookResult { Text(webhookResult).font(.caption).foregroundStyle(.secondary) }
+                Text("Sends JSON with event (film_done, film_failed), title, year, tmdb_id, path and dry_run. The URL is kept in the Keychain. Dry runs don't send it; Send Test always does.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .task {
+            webhook = ((try? model.secrets.get(.homeAssistantWebhookURL)) ?? nil) ?? ""
+            await account.refresh()
+            if case .signedIn = account.state {
+                await account.loadServers()
+                if let url = URL(string: model.settings.plex.serverURL), url.host() != nil { await account.loadSections(server: url) }
+            }
+        }
+    }
+
+    private func saveWebhook() {
+        let value = webhook.trimmingCharacters(in: .whitespaces)
+        if value.isEmpty {
+            try? model.secrets.set(nil, for: .homeAssistantWebhookURL)
+            webhookResult = nil
+            return
+        }
+        do {
+            _ = try HomeAssistantWebhook.validate(value)
+            try model.secrets.set(value, for: .homeAssistantWebhookURL)
+            webhookResult = "Saved to the Keychain."
+        } catch {
+            webhookResult = "\(error)"
         }
     }
 }

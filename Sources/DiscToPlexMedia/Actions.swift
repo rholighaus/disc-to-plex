@@ -1,3 +1,5 @@
+import DiscToPlexCore
+import DiskArbitration
 import Foundation
 
 /// A side effect: anything that writes, moves, uploads, deletes or ejects.
@@ -16,8 +18,8 @@ public enum Action: Sendable, Equatable, CustomStringConvertible {
     case remove(URL)
     case writeFile(URL, contents: Data)
     /// HTTP request with side effects (Plex library scan, Home Assistant webhook).
-    /// `redactedURL` is what logs show; the real URL may carry a token.
-    case http(method: String, url: URL, redactedURL: String)
+    /// Logs show only the method and `redactedURL`; the headers may carry a token.
+    case http(HTTPRequest)
     case eject(device: String)
 
     public var description: String {
@@ -30,7 +32,7 @@ public enum Action: Sendable, Equatable, CustomStringConvertible {
         case .move(let from, let to): return "move \(from.path) → \(to.path)"
         case .remove(let url): return "remove \(url.path)"
         case .writeFile(let url, let data): return "write \(url.path) (\(data.count) bytes)"
-        case .http(let method, _, let redacted): return "\(method) \(redacted)"
+        case .http(let request): return "\(request.method) \(request.redactedURL)"
         case .eject(let device): return "eject \(device)"
         }
     }
@@ -40,6 +42,8 @@ public enum ActionError: Error, Equatable {
     case destinationExists(URL)
     case refusedOutsideAllowedRoots(URL)
     case httpStatus(Int)
+    /// Eject is only for optical discs; anything else (an external drive) is refused.
+    case refusedNotOpticalDisc(String)
 }
 
 public protocol ActionPerformer: Sendable {
@@ -82,16 +86,25 @@ public struct LivePerformer: ActionPerformer {
     let runner: ProcessRunning
     let tools: ToolLocator
     let removableRoots: [URL]
-    let session: URLSession
+    let transport: HTTPTransport
     public var isDryRun: Bool { false }
 
     public init(runner: ProcessRunning = SystemProcessRunner(), tools: ToolLocator = ToolLocator(),
-                removableRoots: [URL], log: ActionLog = ActionLog(), session: URLSession = .shared) {
+                removableRoots: [URL], log: ActionLog = ActionLog(), transport: @escaping HTTPTransport = HTTPTransports.urlSession) {
         self.runner = runner
         self.tools = tools
         self.removableRoots = removableRoots.map(\.standardizedFileURL)
         self.log = log
-        self.session = session
+        self.transport = transport
+    }
+
+    /// Whether DiskArbitration describes `bsdName` as DVD, Blu-ray or CD media.
+    public static func isOpticalDisc(_ bsdName: String) -> Bool {
+        guard let session = DASessionCreate(kCFAllocatorDefault),
+              let disk = DADiskCreateFromBSDName(kCFAllocatorDefault, session, bsdName),
+              let info = DADiskCopyDescription(disk) as? [CFString: Any],
+              let kind = info[kDADiskDescriptionMediaKindKey] as? String else { return false }
+        return ["IODVDMedia", "IOBDMedia", "IOCDMedia"].contains(kind)
     }
 
     public func perform(_ action: Action, progress: (@Sendable (String) -> Void)?) async throws {
@@ -126,14 +139,12 @@ public struct LivePerformer: ActionPerformer {
             guard !fm.fileExists(atPath: url.path) else { throw ActionError.destinationExists(url) }
             try data.write(to: url, options: .withoutOverwriting)
 
-        case .http(let method, let url, _):
-            var request = URLRequest(url: url)
-            request.httpMethod = method
-            let (_, response) = try await session.data(for: request)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-            guard (200..<300).contains(status) else { throw ActionError.httpStatus(status) }
+        case .http(let request):
+            let (_, response) = try await transport(request.urlRequest)
+            guard (200..<300).contains(response.statusCode) else { throw ActionError.httpStatus(response.statusCode) }
 
         case .eject(let device):
+            guard Self.isOpticalDisc(device) else { throw ActionError.refusedNotOpticalDisc(device) }
             _ = try await runner.runChecked(URL(fileURLWithPath: "/usr/sbin/diskutil"), arguments: ["eject", device])
         }
     }

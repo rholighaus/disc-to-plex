@@ -16,7 +16,7 @@ let package = Package(
         // Runs the tools and touches the file system. Every write goes through
         // an ActionPerformer, which has a dry-run implementation.
         .target(name: "DiscToPlexMedia", dependencies: ["DiscToPlexCore"],
-                linkerSettings: [.linkedFramework("DiskArbitration")]),
+                linkerSettings: [.linkedFramework("DiskArbitration"), .linkedFramework("NetFS")]),
         // The menu-bar app: SwiftUI views over Media. Packaged by scripts/make-app.sh.
         .executableTarget(name: "DiscToPlexApp", dependencies: ["DiscToPlexMedia"]),
         .testTarget(

@@ -78,36 +78,6 @@ public final class DiscWatcher: @unchecked Sendable {
         DASessionSetDispatchQueue(session, nil)
     }
 
-    /// Ejects through DiskArbitration (call only from a live `ActionPerformer`).
-    public func eject(bsdName: String) async throws {
-        guard let disk = DADiskCreateFromBSDName(kCFAllocatorDefault, session, bsdName) else { throw EjectError.notFound(bsdName) }
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            let box = Unmanaged.passRetained(ContinuationBox(cont)).toOpaque()
-            DADiskUnmount(disk, DADiskUnmountOptions(kDADiskUnmountOptionWhole), { disk, dissenter, context in
-                let box = Unmanaged<ContinuationBox>.fromOpaque(context!)
-                if let dissenter {
-                    box.takeRetainedValue().cont.resume(throwing: EjectError.refused(DADissenterGetStatus(dissenter)))
-                    return
-                }
-                DADiskEject(disk, DADiskEjectOptions(kDADiskEjectOptionDefault), { _, dissenter, context in
-                    let box = Unmanaged<ContinuationBox>.fromOpaque(context!).takeRetainedValue()
-                    if let dissenter { box.cont.resume(throwing: EjectError.refused(DADissenterGetStatus(dissenter))) }
-                    else { box.cont.resume() }
-                }, context)
-            }, box)
-        }
-    }
-
-    public enum EjectError: Error, Equatable {
-        case notFound(String)
-        case refused(DAReturn)
-    }
-
-    final class ContinuationBox {
-        let cont: CheckedContinuation<Void, Error>
-        init(_ cont: CheckedContinuation<Void, Error>) { self.cont = cont }
-    }
-
     private func examine(_ disk: DADisk) {
         guard let info = DADiskCopyDescription(disk) as? [CFString: Any],
               let kind = Self.kind(info[kDADiskDescriptionMediaKindKey] as? String),
