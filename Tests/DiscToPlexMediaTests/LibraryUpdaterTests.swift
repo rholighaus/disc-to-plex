@@ -44,7 +44,7 @@ struct LibraryUpdaterTests {
     @Test func dryRunRecordsPartialScanAndWebhook() async throws {
         let http = FakeHTTP()
         let performer = DryRunPerformer()
-        let updater = LibraryUpdater(performer: performer, plex: plex, webhook: webhook, moviesFolder: "Movies", transport: http.transport)
+        let updater = LibraryUpdater(performer: performer, plex: plex, webhook: webhook, libraryFolderName: "Movies", transport: http.transport)
         let notes = await updater.filmAdded(movie: movie, videoPath: video)
         #expect(notes == ["Plex: would scan folder /data/Movies/Film (2020) {tmdb-7}.", "Home Assistant: would send film_done."])
         // Only the read-only library listing went out; the scan and webhook were only recorded.
@@ -61,7 +61,7 @@ struct LibraryUpdaterTests {
         let http = FakeHTTP()
         http.sectionsJSON = #"{"MediaContainer":{"Directory":[{"key":"1","type":"movie","title":"Films","Location":[{"path":"/data/media"}]}]}}"#
         let performer = LivePerformer(removableRoots: [], transport: http.transport)
-        let notes = await LibraryUpdater(performer: performer, plex: plex, webhook: nil, moviesFolder: "Movies", transport: http.transport)
+        let notes = await LibraryUpdater(performer: performer, plex: plex, webhook: nil, libraryFolderName: "Movies", transport: http.transport)
             .filmAdded(movie: movie, videoPath: video)
         #expect(notes == ["Plex: scanning the whole library."])
         let scan = try #require(http.requests.last)
@@ -73,7 +73,7 @@ struct LibraryUpdaterTests {
         let http = FakeHTTP()
         http.status = 500
         let performer = LivePerformer(removableRoots: [], transport: http.transport)
-        let updater = LibraryUpdater(performer: performer, plex: plex, webhook: webhook, moviesFolder: "Movies", transport: http.transport)
+        let updater = LibraryUpdater(performer: performer, plex: plex, webhook: webhook, libraryFolderName: "Movies", transport: http.transport)
         let notes = await updater.filmAdded(movie: movie, videoPath: video)
         #expect(notes.count == 2)
         #expect(notes[0].hasPrefix("Plex scan failed: httpStatus(500)"))
@@ -85,10 +85,10 @@ struct LibraryUpdaterTests {
     }
 
     @Test func withoutPlexOrWebhook() async {
-        let notes = await LibraryUpdater(performer: DryRunPerformer(), plex: nil, webhook: nil, moviesFolder: "Movies")
+        let notes = await LibraryUpdater(performer: DryRunPerformer(), plex: nil, webhook: nil, libraryFolderName: "Movies")
             .filmAdded(movie: movie, videoPath: video)
         #expect(notes.count == 1 && notes[0].hasPrefix("Plex: not set up"))
-        #expect(await LibraryUpdater(performer: DryRunPerformer(), plex: nil, webhook: nil, moviesFolder: "Movies")
+        #expect(await LibraryUpdater(performer: DryRunPerformer(), plex: nil, webhook: nil, libraryFolderName: "Movies")
             .jobFailed(movie: nil, label: "x", reason: "y").isEmpty)
     }
 

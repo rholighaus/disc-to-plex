@@ -16,8 +16,26 @@ struct PlexNamingTests {
                 == "Films/Up (2009) {tmdb-14160}/Up (2009) {tmdb-14160}.mkv")
     }
 
-    @Test func emptyMoviesFolderFallsBack() {
-        #expect(PlexNaming(moviesFolder: "  ").moviePath(title: "Up", year: 2009, tmdbID: 1).hasPrefix("Movies/"))
+    @Test func emptyMoviesFolderMeansTopOfDestination() {
+        let naming = PlexNaming(moviesFolder: "  ")
+        #expect(naming.moviePath(title: "Up", year: 2009, tmdbID: 1) == "Up (2009) {tmdb-1}/Up (2009) {tmdb-1}.mkv")
+        #expect(naming.subtitlePath(title: "Up", year: 2009, tmdbID: 1, language: .english, kind: .regular)
+                == "Up (2009) {tmdb-1}/Up (2009) {tmdb-1}.en.srt")
+    }
+
+    @Test func libraryFolderName() {
+        var d = Settings.Destination()
+        d.smbURL = "smb://nas.example/Films"
+        #expect(d.libraryFolderName == "Movies")
+        d.moviesFolder = ""
+        #expect(d.libraryFolderName == "Films")
+        d.smbURL = "smb://nas.example/media/Plex%20Films"
+        #expect(d.libraryFolderName == "Plex Films")
+        d.kind = .local
+        d.localPath = "/Volumes/Media/Films/"
+        #expect(d.libraryFolderName == "Films")
+        d.localPath = ""
+        #expect(d.libraryFolderName == nil)
     }
 
     @Test(arguments: [(SubtitleKind.regular, ".en.srt"), (.sdh, ".en.sdh.srt"), (.forced, ".en.forced.srt")])

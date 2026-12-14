@@ -39,7 +39,7 @@ struct GeneralSettings: View {
                 } else {
                     PathField(title: "Folder", path: $model.settings.destination.localPath)
                 }
-                TextField("Movies folder", text: $model.settings.destination.moviesFolder)
+                TextField("Movies folder", text: $model.settings.destination.moviesFolder, prompt: Text("Top of the share"))
                 switch model.destination {
                 case .success(let url): Text("Films go to \(url.appending(path: model.settings.destination.moviesFolder).path)").font(.caption).foregroundStyle(.secondary)
                 case .failure(let error): Text(error.description).font(.caption).foregroundStyle(error.isProblem ? .orange : .secondary)
@@ -299,7 +299,7 @@ struct PlexSettings: View {
                     }
                     if account.busy { ProgressView().controlSize(.small) }
                     if let message = account.message { Text(message).font(.caption).foregroundStyle(.secondary) }
-                    Text("After copying, Plex scans just the film's folder when a library folder is named like your Movies folder (\(model.settings.destination.moviesFolder)); otherwise the whole library.")
+                    Text("After copying, Plex scans just the film's folder when one of the library's folders is called \(model.settings.destination.libraryFolderName ?? "like your Movies folder"); otherwise the whole library.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

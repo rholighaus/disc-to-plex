@@ -36,15 +36,16 @@ public struct LibraryUpdater: LibraryNotifying {
     let performer: ActionPerformer
     let plex: PlexTarget?
     let webhook: URL?
-    let moviesFolder: String
+    /// Name of the folder holding the film folders (see `Settings.Destination.libraryFolderName`).
+    let libraryFolderName: String?
     let transport: HTTPTransport
 
-    public init(performer: ActionPerformer, plex: PlexTarget?, webhook: URL?, moviesFolder: String,
+    public init(performer: ActionPerformer, plex: PlexTarget?, webhook: URL?, libraryFolderName: String?,
                 transport: @escaping HTTPTransport = HTTPTransports.urlSession) {
         self.performer = performer
         self.plex = plex
         self.webhook = webhook
-        self.moviesFolder = moviesFolder
+        self.libraryFolderName = libraryFolderName
         self.transport = transport
     }
 
@@ -72,8 +73,8 @@ public struct LibraryUpdater: LibraryNotifying {
         do {
             // Reading the library's folders is read-only, so it happens in dry-run too.
             let sections = try await client.sections(server: plex.serverURL, token: plex.token)
-            if let section = sections.first(where: { $0.id == plex.sectionID }) {
-                path = PlexScanPath.serverPath(filmFolder: filmFolder, moviesFolder: moviesFolder, locations: section.locations)
+            if let section = sections.first(where: { $0.id == plex.sectionID }), let libraryFolderName {
+                path = PlexScanPath.serverPath(filmFolder: filmFolder, moviesFolder: libraryFolderName, locations: section.locations)
             }
         } catch {
             // Still try the scan: it may work even if the listing didn't.

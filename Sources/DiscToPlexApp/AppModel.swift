@@ -159,7 +159,7 @@ final class AppModel {
         let pipeline = FilmPipeline(performer: performer, log: log, downloader: OpenSubtitlesService.fromSecrets(secrets))
         let library = LibraryUpdater(performer: performer, plex: PlexTarget.from(s.plex, secrets: secrets),
                                      webhook: s.behaviour.notifyHomeAssistant ? homeAssistantURL : nil,
-                                     moviesFolder: s.destination.moviesFolder)
+                                     libraryFolderName: s.destination.libraryFolderName)
         return JobServices(reader: DiscRipper(performer: performer), processor: pipeline,
                            lookup: lookup, performer: performer, config: config,
                            destination: Destination(s.destination), library: library)

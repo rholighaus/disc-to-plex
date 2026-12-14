@@ -8,6 +8,7 @@ let package = Package(
         .library(name: "DiscToPlexCore", targets: ["DiscToPlexCore"]),
         .library(name: "DiscToPlexMedia", targets: ["DiscToPlexMedia"]),
         .executable(name: "DiscToPlex", targets: ["DiscToPlexApp"]),
+        .executable(name: "disc-to-plex-library", targets: ["LibraryTool"]),
     ],
     targets: [
         // Pure decision logic: parsing, identification, title selection,
@@ -19,6 +20,9 @@ let package = Package(
                 linkerSettings: [.linkedFramework("DiskArbitration"), .linkedFramework("NetFS")]),
         // The menu-bar app: SwiftUI views over Media. Packaged by scripts/make-app.sh.
         .executableTarget(name: "DiscToPlexApp", dependencies: ["DiscToPlexMedia"]),
+        // One-off library tidying from the command line (moving a flat film folder
+        // into Plex's folder per film). Dry run unless given --live.
+        .executableTarget(name: "LibraryTool", dependencies: ["DiscToPlexMedia"]),
         .testTarget(
             name: "DiscToPlexCoreTests",
             dependencies: ["DiscToPlexCore"],

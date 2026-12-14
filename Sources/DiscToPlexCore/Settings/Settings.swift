@@ -25,6 +25,22 @@ public struct Settings: Codable, Sendable, Equatable {
         public var localPath = ""
         public var moviesFolder = "Movies"
         public init() {}
+
+        /// The name of the folder that holds the film folders: the Movies folder, or
+        /// when that is empty, the last folder of the share or local path. Used to find
+        /// the same folder among the Plex library's folders.
+        public var libraryFolderName: String? {
+            let trimmed = moviesFolder.trimmingCharacters(in: .whitespaces)
+            if !trimmed.isEmpty { return PlexNaming.sanitize(trimmed) }
+            switch kind {
+            case .smb:
+                guard let share = SMBShare(smbURL) else { return nil }
+                return share.subpath.last ?? share.share
+            case .local:
+                let last = URL(filePath: (localPath as NSString).expandingTildeInPath).lastPathComponent
+                return localPath.isEmpty || last == "/" ? nil : last
+            }
+        }
     }
 
     public struct Plex: Codable, Sendable, Equatable {

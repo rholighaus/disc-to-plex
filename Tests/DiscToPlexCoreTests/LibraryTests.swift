@@ -45,6 +45,16 @@ struct PlexTests {
         {"protocol":"https","address":"10.0.0.1","port":8443,"uri":"https://10-0-0-1.abc.plex.direct:8443","local":false,"relay":true}]},
      {"name":"Apple TV","product":"Plex for Apple TV","provides":"client,player","clientIdentifier":"atv","connections":[]}]
     """
+    // Shape of /library/sections/{id}/all?includeGuids=1, as read from a real server.
+    static let filmsJSON = """
+    {"MediaContainer":{"size":3,"Metadata":[
+      {"ratingKey":"10","title":"Goldfinger","year":1964,
+       "Guid":[{"id":"imdb://tt0058150"},{"id":"tmdb://658"},{"id":"tvdb://1"}],
+       "Media":[{"id":1,"Part":[{"id":1,"file":"/Films/03-Goldfinger 1964.mp4"}]}]},
+      {"ratingKey":"11","title":"Midnight Run","year":1988,"Guid":[{"id":"tmdb://9013"}],
+       "Media":[{"Part":[{"file":"/Films/Midnight Run.mp4"}]},{"Part":[{"file":"/Films/Midnight Run 1988.mp4"}]}]},
+      {"ratingKey":"12","title":"Home Video"}]}}
+    """
     static let sectionsJSON = """
     {"MediaContainer":{"size":2,"Directory":[
       {"key":"1","type":"movie","title":"Films","agent":"tv.plex.agents.movie","Location":[{"id":1,"path":"/data/media/Movies"}]},
@@ -65,6 +75,7 @@ struct PlexTests {
             case "/api/v2/user": return reply(#"{"id":1,"username":"someone","title":"Someone"}"#)
             case "/api/v2/resources": return reply(Self.resourcesJSON)
             case "/library/sections": return reply(Self.sectionsJSON)
+            case "/library/sections/1/all": return reply(Self.filmsJSON)
             default: return reply("", 404)
             }
         }
@@ -118,6 +129,19 @@ struct PlexTests {
             .init(id: "2", title: "TV", type: "show", locations: ["/data/media/TV"]),
         ])
         #expect(rec.all.first?.url?.absoluteString == "http://plex.example:32400/library/sections")
+    }
+
+    @Test func filmsWithMatchesAndFiles() async throws {
+        let rec = Recorder()
+        let films = try await client(rec).films(server: URL(string: "http://plex.example:32400")!, token: "T", sectionID: "1")
+        #expect(films == [
+            PlexFilm(ratingKey: "10", title: "Goldfinger", year: 1964, tmdbID: 658, versions: [["/Films/03-Goldfinger 1964.mp4"]]),
+            PlexFilm(ratingKey: "11", title: "Midnight Run", year: 1988, tmdbID: 9013,
+                     versions: [["/Films/Midnight Run.mp4"], ["/Films/Midnight Run 1988.mp4"]]),
+            PlexFilm(ratingKey: "12", title: "Home Video", year: nil, tmdbID: nil, versions: []),
+        ])
+        #expect(rec.all.first?.url?.absoluteString == "http://plex.example:32400/library/sections/1/all?includeGuids=1")
+        #expect(rec.all.first?.value(forHTTPHeaderField: "X-Plex-Token") == "T")
     }
 
     @Test func scanRequestKeepsTokenOutOfTheLog() {

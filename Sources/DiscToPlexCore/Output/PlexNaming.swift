@@ -2,6 +2,7 @@ import Foundation
 
 /// Plex movie naming: `Movies/Title (Year) {tmdb-ID}/Title (Year) {tmdb-ID}.mkv`
 /// with sidecars `… {tmdb-ID}.en.srt`, `.en.sdh.srt`, `.en.forced.srt`.
+/// An empty Movies folder means the film folders sit at the top of the destination.
 public struct PlexNaming: Sendable, Equatable {
     public var moviesFolder: String
 
@@ -19,7 +20,7 @@ public struct PlexNaming: Sendable, Equatable {
     /// Path relative to the destination root.
     public func moviePath(title: String, year: Int?, tmdbID: Int) -> String {
         let base = Self.baseName(title: title, year: year, tmdbID: tmdbID)
-        return "\(folder)/\(base)/\(base).mkv"
+        return "\(prefix)\(base)/\(base).mkv"
     }
 
     public func subtitlePath(title: String, year: Int?, tmdbID: Int, language: Language, kind: SubtitleKind) -> String {
@@ -31,12 +32,13 @@ public struct PlexNaming: Sendable, Equatable {
         case .sdh: suffix = ".\(lang).sdh.srt"
         case .forced: suffix = ".\(lang).forced.srt"
         }
-        return "\(folder)/\(base)/\(base)\(suffix)"
+        return "\(prefix)\(base)/\(base)\(suffix)"
     }
 
-    var folder: String {
-        let f = Self.sanitize(moviesFolder)
-        return f == "Untitled" ? "Movies" : f
+    /// "Movies/" or "" when the films go straight into the destination.
+    var prefix: String {
+        let trimmed = moviesFolder.trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? "" : Self.sanitize(trimmed) + "/"
     }
 
     /// Makes a title safe for SMB/APFS paths and Plex's scanner.
