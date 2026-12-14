@@ -98,6 +98,9 @@ struct LibraryMigrationTests {
         ("Argo Extended Cut.mp4", "Argo"),
         ("Amadeus Directors Cut.mp4", "Amadeus"),
         ("Concussion - {2015}.mp4", "Concussion"),
+        ("Midnight Special.mp4", "Midnight Special"),        // "special" alone isn't an edition
+        ("Special Correspondents.mp4", "Special Correspondents"),
+        ("Final Destination.mp4", "Final Destination"),
     ])
     func similarNamesMatch(file: String, title: String) {
         #expect(LibraryMigration.similarity(fileName: file, title: title) >= LibraryMigration.similarityThreshold)

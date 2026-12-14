@@ -173,7 +173,7 @@ public enum LibraryMigration {
             // Scene names use dots for spaces; elsewhere dots are abbreviations ("L.A.").
             s = s.replacingOccurrences(of: ".", with: s.contains(" ") ? "" : " ")
             // Which cut it is says nothing about which film it is.
-            s = s.replacingOccurrences(of: #"\b(director'?s|final|extended|special|unrated|theatrical)\b( (cut|version|edition))?"#,
+            s = s.replacingOccurrences(of: #"\b(director'?s cut|final cut|special edition|extended( (cut|version|edition))?|unrated|theatrical( (cut|version))?)\b"#,
                                        with: " ", options: .regularExpression)
         } else {
             s = s.replacingOccurrences(of: ".", with: "")
