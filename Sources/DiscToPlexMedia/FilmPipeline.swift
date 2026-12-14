@@ -166,7 +166,6 @@ public struct FilmPipeline: Sendable {
             try await performer.perform(.copy(from: file, to: dest))
             subtitlePaths[kind] = dest
         }
-        notes.append("Plex scan: not implemented yet (Phase 5).")
 
         // 7. Clean up.
         if !settings.behaviour.keepTempFiles {
