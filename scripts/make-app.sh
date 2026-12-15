@@ -4,7 +4,9 @@
 #   scripts/make-app.sh [output-folder]        (default: build/)
 #
 # Environment:
-#   CODESIGN_IDENTITY  Developer ID identity for a signed build; "-" (default) signs ad hoc.
+#   CODESIGN_IDENTITY  identity to sign with. Default: "Disc to Plex Local Signing" if it is in the
+#                      keychain (made by scripts/make-signing-identity.sh), else "-" (ad hoc).
+#                      A "Developer ID" identity also gets a timestamp and the hardened runtime.
 #   BUNDLE_ID          default io.github.disctoplex.DiscToPlex
 #   FFMPEG_DIR         folder with ffmpeg and ffprobe to bundle (default vendor/ffmpeg/build/bin,
 #                      made by scripts/build-ffmpeg.sh). Without it the app falls back to Homebrew.
@@ -12,6 +14,10 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${1:-$ROOT/build}"
+LOCAL_IDENTITY="Disc to Plex Local Signing"
+if [[ -z "${CODESIGN_IDENTITY:-}" ]] && security find-certificate -c "$LOCAL_IDENTITY" >/dev/null 2>&1; then
+  CODESIGN_IDENTITY="$LOCAL_IDENTITY"
+fi
 IDENTITY="${CODESIGN_IDENTITY:--}"
 BUNDLE_ID="${BUNDLE_ID:-io.github.disctoplex.DiscToPlex}"
 FFMPEG_DIR="${FFMPEG_DIR:-$ROOT/vendor/ffmpeg/build/bin}"
@@ -59,7 +65,7 @@ fi
 
 echo "==> Signing ($([[ "$IDENTITY" == "-" ]] && echo "ad hoc" || echo "$IDENTITY"))"
 SIGN=(codesign --force --timestamp=none --sign "$IDENTITY")
-if [[ "$IDENTITY" != "-" ]]; then SIGN=(codesign --force --timestamp --options runtime --sign "$IDENTITY"); fi
+if [[ "$IDENTITY" == "Developer ID"* ]]; then SIGN=(codesign --force --timestamp --options runtime --sign "$IDENTITY"); fi
 # Inside out: nested executables first, then the app.
 for tool in "$APP/Contents/Resources/bin/"*; do [[ -f "$tool" ]] && "${SIGN[@]}" "$tool"; done
 "${SIGN[@]}" "$APP"
