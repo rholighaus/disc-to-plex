@@ -132,3 +132,7 @@ swift run disc-to-plex-library --help
 ## Credits
 
 Disc to Plex uses [MakeMKV](https://www.makemkv.com) (installed separately) and bundles [FFmpeg](https://ffmpeg.org) under the LGPL. Film data comes from [TMDB](https://www.themoviedb.org); this product uses the TMDB API but is not endorsed or certified by TMDB. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Licence
+
+Disc to Plex is released under the [MIT License](LICENSE). The bundled FFmpeg keeps its own LGPL licence, and MakeMKV is not part of this project.

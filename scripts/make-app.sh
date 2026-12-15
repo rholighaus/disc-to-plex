@@ -49,7 +49,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.video</string>
   <key>LSUIElement</key><true/>
-  <key>NSHumanReadableCopyright</key><string>Open source; see the licence in the repository.</string>
+  <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Ralf Holighaus. MIT License.</string>
 </dict>
 </plist>
 PLIST
