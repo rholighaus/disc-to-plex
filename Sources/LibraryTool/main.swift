@@ -63,7 +63,8 @@ func plan(_ args: [String]) async throws {
     let entries = try FileManager.default.contentsOfDirectory(at: lib.mac, includingPropertiesForKeys: [.isDirectoryKey])
     let folders = entries.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }.map(\.lastPathComponent)
     let files = entries.map(\.lastPathComponent).filter { !folders.contains($0) }
-    let rows = LibraryMigration.plan(films: films, serverFolder: lib.server, files: files, folders: folders)
+    let runtimes = await lengthFacts(for: films, serverFolder: lib.server)
+    let rows = LibraryMigration.plan(films: films, serverFolder: lib.server, files: files, folders: folders, runtimes: runtimes)
 
     let stamp = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate, .withTime])
     let out = URL(filePath: option("--out", in: args) ?? "library-plan-\(stamp).tsv")
@@ -76,6 +77,59 @@ func plan(_ args: [String]) async throws {
         move: \(counts[.move] ?? 0)   review: \(counts[.review] ?? 0)   skip: \(counts[.skip] ?? 0)
         Plan written to \(out.path). Nothing was moved.
         """)
+}
+
+/// TMDB running times for the loose films Plex has matched, plus same-titled films
+/// where the file's length doesn't fit, so the plan can hold back wrong matches.
+/// Without a TMDB key the check is skipped (and says so).
+func lengthFacts(for films: [PlexFilm], serverFolder: String) async -> [Int: RuntimeFacts] {
+    guard let credential = (try? KeychainSecretStore().get(.tmdbCredential)) ?? nil, !credential.isEmpty else {
+        print("No TMDB key in Disc to Plex → Settings → Accounts: lengths aren't checked against TMDB.")
+        return [:]
+    }
+    let tmdb = TMDBClient(credential: credential)
+    var root = serverFolder
+    while root.count > 1 && (root.hasSuffix("/") || root.hasSuffix("\\")) { root.removeLast() }
+    // Only loose files are planned; one file per film is enough for a length.
+    let loose: [(film: PlexFilm, id: Int, minutes: Int, file: String)] = films.compactMap { film in
+        guard let id = film.tmdbID, let minutes = film.minutes, let path = film.versions.first?.first else { return nil }
+        let parent = (path as NSString).deletingLastPathComponent
+        guard parent == root else { return nil }
+        return (film, id, minutes, (path as NSString).lastPathComponent)
+    }
+    print("Checking \(loose.count) films' lengths against TMDB…")
+    var facts: [Int: RuntimeFacts] = [:]
+    var failures = 0
+    // A few at a time: TMDB allows about 40 requests a second.
+    for batch in stride(from: 0, to: loose.count, by: 8).map({ Array(loose[$0..<min($0 + 8, loose.count)]) }) {
+        await withTaskGroup(of: (Int, RuntimeFacts?).self) { group in
+            for item in batch {
+                group.addTask {
+                    guard let runtime = try? await tmdb.details(id: item.id).runtime, runtime > 0 else { return (item.id, nil) }
+                    var sameTitle: [TMDBMovie] = []
+                    if LengthCheck.needsNamesakes(fileMinutes: item.minutes, runtime: runtime) {
+                        let fileTitle = LibraryMigration.comparable((item.file as NSString).deletingPathExtension, isFileName: true)
+                        var found: [TMDBMovie] = []
+                        for query in Set([fileTitle, item.film.title]) where !query.isEmpty {
+                            found += (try? await tmdb.search(title: query, year: nil)) ?? []
+                        }
+                        var seen = Set<Int>()
+                        let namesakes = LengthCheck.namesakes(found, fileName: item.file, plexTitle: item.film.title, matchedID: item.id)
+                            .filter { seen.insert($0.id).inserted }
+                        for movie in namesakes.prefix(6) {
+                            sameTitle.append((try? await tmdb.details(id: movie.id)) ?? movie)
+                        }
+                    }
+                    return (item.id, RuntimeFacts(runtime: runtime, sameTitle: sameTitle))
+                }
+            }
+            for await (id, result) in group {
+                if let result { facts[id] = result } else { failures += 1 }
+            }
+        }
+    }
+    if failures > 0 { print("\(failures) films' running times couldn't be read from TMDB; their lengths aren't checked.") }
+    return facts
 }
 
 func apply(_ args: [String]) async throws {

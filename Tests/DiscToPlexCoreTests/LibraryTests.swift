@@ -50,7 +50,7 @@ struct PlexTests {
     {"MediaContainer":{"size":3,"Metadata":[
       {"ratingKey":"10","title":"Goldfinger","year":1964,
        "Guid":[{"id":"imdb://tt0058150"},{"id":"tmdb://658"},{"id":"tvdb://1"}],
-       "Media":[{"id":1,"Part":[{"id":1,"file":"/Films/03-Goldfinger 1964.mp4"}]}]},
+       "Media":[{"id":1,"duration":6600000,"Part":[{"id":1,"file":"/Films/03-Goldfinger 1964.mp4"}]}]},
       {"ratingKey":"11","title":"Midnight Run","year":1988,"Guid":[{"id":"tmdb://9013"}],
        "Media":[{"Part":[{"file":"/Films/Midnight Run.mp4"}]},{"Part":[{"file":"/Films/Midnight Run 1988.mp4"}]}]},
       {"ratingKey":"12","title":"Home Video"}]}}
@@ -135,7 +135,7 @@ struct PlexTests {
         let rec = Recorder()
         let films = try await client(rec).films(server: URL(string: "http://plex.example:32400")!, token: "T", sectionID: "1")
         #expect(films == [
-            PlexFilm(ratingKey: "10", title: "Goldfinger", year: 1964, tmdbID: 658, versions: [["/Films/03-Goldfinger 1964.mp4"]]),
+            PlexFilm(ratingKey: "10", title: "Goldfinger", year: 1964, tmdbID: 658, versions: [["/Films/03-Goldfinger 1964.mp4"]], minutes: 110),
             PlexFilm(ratingKey: "11", title: "Midnight Run", year: 1988, tmdbID: 9013,
                      versions: [["/Films/Midnight Run.mp4"], ["/Films/Midnight Run 1988.mp4"]]),
             PlexFilm(ratingKey: "12", title: "Home Video", year: nil, tmdbID: nil, versions: []),

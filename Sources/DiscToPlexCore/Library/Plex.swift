@@ -159,7 +159,7 @@ public struct PlexClient: Sendable {
             var Guid: [GuidEntry]?; var Media: [Media]?
         }
         struct GuidEntry: Decodable { var id: String }
-        struct Media: Decodable { var Part: [Part]? }
+        struct Media: Decodable { var Part: [Part]?; var duration: Int? }
         struct Part: Decodable { var file: String? }
         var c = URLComponents(url: server.appending(path: "library/sections/\(sectionID)/all"), resolvingAgainstBaseURL: false)!
         c.queryItems = [URLQueryItem(name: "includeGuids", value: "1")]
@@ -167,7 +167,8 @@ public struct PlexClient: Sendable {
         return (reply.MediaContainer.Metadata ?? []).map { item in
             let tmdb = item.Guid?.lazy.compactMap { $0.id.hasPrefix("tmdb://") ? Int($0.id.dropFirst(7)) : nil }.first
             let versions = (item.Media ?? []).map { ($0.Part ?? []).compactMap(\.file) }.filter { !$0.isEmpty }
-            return PlexFilm(ratingKey: item.ratingKey, title: item.title, year: item.year, tmdbID: tmdb, versions: versions)
+            let minutes = item.Media?.first?.duration.map { Int((Double($0) / 60_000).rounded()) }
+            return PlexFilm(ratingKey: item.ratingKey, title: item.title, year: item.year, tmdbID: tmdb, versions: versions, minutes: minutes)
         }
     }
 

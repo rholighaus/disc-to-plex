@@ -8,6 +8,14 @@ struct LibraryMigrationTests {
         PlexFilm(ratingKey: title, title: title, year: year, tmdbID: tmdb, versions: files.map { $0.map { "/Films/\($0)" } })
     }
 
+    func timed(_ title: String, _ year: Int, _ tmdb: Int, _ file: String, minutes: Int) -> PlexFilm {
+        PlexFilm(ratingKey: title, title: title, year: year, tmdbID: tmdb, versions: [["/Films/\(file)"]], minutes: minutes)
+    }
+
+    func movie(_ id: Int, _ title: String, _ year: Int, _ runtime: Int?) -> TMDBMovie {
+        TMDBMovie(id: id, title: title, releaseDate: "\(year)-01-01", runtime: runtime)
+    }
+
     func row(_ rows: [MigrationRow], _ source: String) throws -> MigrationRow {
         try #require(rows.first { $0.source == source })
     }
@@ -154,5 +162,70 @@ struct MigrationFileTests {
         let moves = MigrationUndoLog.decode(text)
         #expect(moves.count == 1)
         #expect(moves[0].from == "Up.mp4")
+    }
+}
+
+@Suite("LengthCheck")
+struct LengthCheckTests {
+    let t = LibraryMigrationTests()
+
+    // Cases from a real library, where Plex had picked a namesake.
+    @Test func namesakeThatFitsIsNamed() throws {
+        let facts = RuntimeFacts(runtime: 96, sameTitle: [t.movie(320, "Insomnia", 2002, 118)])
+        let rows = LibraryMigration.plan(films: [t.timed("Insomnia", 1997, 26610, "Insomnia.mp4", minutes: 118)],
+                                         serverFolder: "/Films", files: ["Insomnia.mp4"], runtimes: [26610: facts])
+        let r = try t.row(rows, "Insomnia.mp4")
+        #expect(r.status == .review)
+        #expect(r.reason == "The file is 118 min; TMDB's Insomnia (1997) runs 96 min, but Insomnia (2002) {tmdb-320} runs 118 min: probably the wrong film")
+    }
+
+    @Test func shortFilmOrFarTooShortIsForReview() throws {
+        let rows = LibraryMigration.plan(films: [
+            t.timed("Red", 2017, 446106, "Red.mp4", minutes: 111),            // matched to a 15-minute short
+            t.timed("Malcolm X", 1992, 1883, "Malcolm X.mp4", minutes: 115),  // really another film
+        ], serverFolder: "/Films", files: ["Red.mp4", "Malcolm X.mp4"],
+           runtimes: [446106: RuntimeFacts(runtime: 15), 1883: RuntimeFacts(runtime: 202)])
+        #expect(try t.row(rows, "Red.mp4").status == .review)
+        #expect(try t.row(rows, "Red.mp4").reason.contains("or a broken file"))
+        #expect(try t.row(rows, "Malcolm X.mp4").status == .review)
+        #expect(try t.row(rows, "Malcolm X.mp4").reason.contains("or an incomplete file"))
+    }
+
+    @Test(arguments: [
+        (118, 118), (113, 118),   // PAL copy, 4% fast
+        (196, 147),               // Apocalypse Now Redux: a long cut, no namesake
+        (123, 120),
+    ])
+    func fittingOrLongerCutsAreMoved(file: Int, runtime: Int) throws {
+        let rows = LibraryMigration.plan(films: [t.timed("Some Film", 1979, 1, "Some Film.mp4", minutes: file)],
+                                         serverFolder: "/Films", files: ["Some Film.mp4"], runtimes: [1: RuntimeFacts(runtime: runtime)])
+        #expect(try t.row(rows, "Some Film.mp4").status == .move)
+    }
+
+    @Test func withoutTMDBFactsNothingChanges() throws {
+        let rows = LibraryMigration.plan(films: [t.timed("Red", 2017, 446106, "Red.mp4", minutes: 111)],
+                                         serverFolder: "/Films", files: ["Red.mp4"])
+        #expect(try t.row(rows, "Red.mp4").status == .move)
+    }
+
+    @Test func namesakesShareTheFilesOrPlexsTitle() {
+        let found = [t.movie(26610, "Insomnia", 1997, nil), t.movie(320, "Insomnia", 2002, nil),
+                     t.movie(9, "Insomnia Nights", 2010, nil), t.movie(112205, "The Family", 2013, nil)]
+        #expect(LengthCheck.namesakes(found, fileName: "Insomnia.mp4", plexTitle: "Insomnia", matchedID: 26610).map(\.id) == [320])
+        // Plex had "Family (2018)" for "The Family.mp4"; "the" doesn't count.
+        #expect(LengthCheck.namesakes(found, fileName: "The Family.mp4", plexTitle: "Family", matchedID: 462550).map(\.id) == [112205])
+    }
+
+    @Test func onlyMisfitsAreWorthASearch() {
+        #expect(!LengthCheck.needsNamesakes(fileMinutes: 113, runtime: 118))
+        #expect(LengthCheck.needsNamesakes(fileMinutes: 139, runtime: 123))
+        #expect(!LengthCheck.needsNamesakes(fileMinutes: 100, runtime: 0))
+    }
+
+    @Test func closestNamesakeWins() {
+        let facts = RuntimeFacts(runtime: 123, sameTitle: [t.movie(1, "Godzilla", 1954, 96), t.movie(929, "Godzilla", 1998, 139),
+                                                           t.movie(2, "Godzilla", 2099, 135)])
+        let reason = LengthCheck.problem(fileMinutes: 139, title: "Godzilla", year: 2014, facts: facts)
+        #expect(reason?.contains("Godzilla (1998) {tmdb-929} runs 139 min") == true)
     }
 }
