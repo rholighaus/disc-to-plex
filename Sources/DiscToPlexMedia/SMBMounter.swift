@@ -5,8 +5,9 @@ import NetFS
 public protocol SMBMounting: Sendable {
     /// Where the share is mounted now, if it is (read-only check).
     func mountPoint(for share: SMBShare) -> URL?
-    /// Mounts the share (or finds it mounted) and returns the mount point.
-    func mount(_ share: SMBShare) async throws -> URL
+    /// Mounts the share (or finds it mounted) and returns the mount point. `allowUI: false`
+    /// never shows macOS's sign-in window: it only works with a password saved in the Keychain.
+    func mount(_ share: SMBShare, allowUI: Bool) async throws -> URL
 }
 
 public enum MountError: Error, Equatable, CustomStringConvertible {
@@ -38,10 +39,13 @@ public enum MountError: Error, Equatable, CustomStringConvertible {
 ///
 /// Mounting writes no files, so it also happens in dry-run: without the share the
 /// app can't check whether a film is already in the library (docs/DECISIONS.md).
+///
+/// It always tries silently first (saved password). The sign-in window comes only as a
+/// second try, and only when the caller allows it: for something the user just did.
 public struct SMBMounter: SMBMounting {
-    let allowUI: Bool
-    /// `allowUI: false` never shows the sign-in dialog (tests).
-    public init(allowUI: Bool = true) { self.allowUI = allowUI }
+    let neverUI: Bool
+    /// `allowUI: false` never shows the sign-in dialog, whatever the caller asks (tests).
+    public init(allowUI: Bool = true) { self.neverUI = !allowUI }
 
     public func mountPoint(for share: SMBShare) -> URL? {
         let volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: [.volumeURLForRemountingKey],
@@ -52,10 +56,21 @@ public struct SMBMounter: SMBMounting {
         }
     }
 
-    public func mount(_ share: SMBShare) async throws -> URL {
+    public func mount(_ share: SMBShare, allowUI: Bool) async throws -> URL {
         if let existing = mountPoint(for: share) { return existing }
+        do {
+            return try await attempt(share, ui: false)
+        } catch MountError.cancelled {
+            throw MountError.cancelled
+        } catch {
+            guard allowUI, !neverUI else { throw error }
+            return try await attempt(share, ui: true)
+        }
+    }
+
+    private func attempt(_ share: SMBShare, ui: Bool) async throws -> URL {
         let open = NSMutableDictionary()
-        open[kNAUIOptionKey] = allowUI ? kNAUIOptionAllowUI : kNAUIOptionNoUI
+        open[kNAUIOptionKey] = ui ? kNAUIOptionAllowUI : kNAUIOptionNoUI
         let mountOptions = NSMutableDictionary()
         let shareName = share.share
         let point: URL = try await withCheckedThrowingContinuation { cont in

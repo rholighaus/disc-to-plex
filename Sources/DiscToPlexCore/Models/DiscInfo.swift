@@ -72,3 +72,14 @@ public struct DiscTitle: Sendable, Equatable, Identifiable {
 
     private func pad(_ n: Int) -> String { n < 10 ? "0\(n)" : "\(n)" }
 }
+
+extension DiscInfo {
+    /// The same disc read again (after the drive dropped off USB, say): same label and the
+    /// same titles with the same lengths and sizes. BSD names change on reconnect, so they
+    /// can't tell.
+    public func isSameDisc(as other: DiscInfo) -> Bool {
+        guard kind == other.kind, volumeLabel == other.volumeLabel, !titles.isEmpty else { return false }
+        func shape(_ t: [DiscTitle]) -> [[Int64]] { t.map { [Int64($0.index), Int64($0.durationSeconds), $0.sizeBytes] } }
+        return shape(titles) == shape(other.titles)
+    }
+}

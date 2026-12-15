@@ -59,7 +59,10 @@ public enum FFmpegArguments {
             case .deinterlace: filters.append("bwdif=mode=send_frame:parity=auto:deint=all")
             case .inverseTelecine: filters += ["fieldmatch=order=auto:combmatch=full", "bwdif=mode=send_frame:deint=interlaced", "decimate"]
             }
-            filters.append("format=p010le")
+            // The output is always progressive (deinterlaced, or progressive to begin with).
+            // Without setfield the DVD's interlaced flag is carried over; `-field_order` alone
+            // doesn't change it (checked with ffmpeg 9.1, docs/DECISIONS.md).
+            filters += ["setfield=prog", "format=p010le"]
             a += ["-vf", filters.joined(separator: ","),
                   "-c:v", "hevc_videotoolbox", "-profile:v", "main10", "-q:v", String(quality)]
             switch v.dynamicRange {

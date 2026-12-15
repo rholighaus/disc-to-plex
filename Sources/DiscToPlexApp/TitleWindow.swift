@@ -6,7 +6,7 @@ import SwiftUI
 /// suggestion (the best match unless the user picks another).
 struct TitleWindow: View {
     let model: AppModel
-    @Environment(\.dismiss) private var dismiss
+    var close: () -> Void = {}
 
     var body: some View {
         Group {
@@ -24,7 +24,7 @@ struct TitleWindow: View {
             }
         }
         .onChange(of: model.jobNeedingUser == nil) { _, none in
-            if none { dismiss() }
+            if none { close() }
         }
     }
 }
@@ -70,8 +70,8 @@ struct MovieConfirmation: View {
                     HStack(alignment: .top, spacing: 12) {
                         ForEach(Array(matches.prefix(6).enumerated()), id: \.element.movie.id) { index, match in
                             PosterCard(match: match, discMinutes: discMinutes, selected: index == current)
-                                .onTapGesture { selection = index }
                                 .onTapGesture(count: 2) { confirm(index) }
+                                .onTapGesture { selection = index; searchFocused = false }
                         }
                     }
                     .padding(.vertical, 4)
@@ -83,15 +83,23 @@ struct MovieConfirmation: View {
                 Spacer()
                 Button("Skip Disc", role: .cancel) { model.queue.cancel(job) }
                     .keyboardShortcut(.cancelAction)
+                // Return belongs to the search field while it has the cursor (the window
+                // opens with it there), so Confirm drops its shortcut then, but stays clickable.
                 Button("Confirm") { confirm(current) }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(matches.isEmpty || searchFocused)
+                    .keyboardShortcut(searchFocused ? nil : .defaultAction)
+                    .disabled(matches.isEmpty)
             }
         }
         .padding(20)
         .frame(width: 720)
-        .onAppear { query = initialQuery }
-        .onChange(of: job.id) { selection = nil; query = initialQuery }
+        .onAppear(perform: start)
+        .onChange(of: job.id) { selection = nil; start() }
+    }
+
+    /// A meaningless label leaves the box empty and ready to type in.
+    private func start() {
+        query = initialQuery
+        searchFocused = query.isEmpty && hasTMDB
     }
 
     /// The cleaned-up disc label ("SAMPLE_FILM_2019" → "Sample Film 2019"), as identification used it.

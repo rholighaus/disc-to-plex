@@ -4,7 +4,6 @@ import SwiftUI
 
 struct MenuView: View {
     let model: AppModel
-    @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
@@ -18,14 +17,14 @@ struct MenuView: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.vertical, 12)
             } else {
-                ScrollView {
-                    VStack(spacing: 8) {
-                        ForEach(model.queue.jobs) { job in
-                            JobRow(job: job, confirm: showTitleWindow, cancel: { model.queue.cancel(job) })
-                        }
-                    }
+                // The menu-bar window offers its content no height, so a ScrollView (or
+                // ViewThatFits) collapses to nothing. Rows take their own height; only a
+                // long queue scrolls, at a fixed height.
+                if model.queue.jobs.count <= 3 {
+                    jobRows.fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ScrollView { jobRows }.frame(height: 320)
                 }
-                .frame(maxHeight: 320)
             }
             Divider()
             footer
@@ -33,6 +32,15 @@ struct MenuView: View {
         .padding(12)
         .frame(width: 360)
         .onAppear { model.refreshTools() }
+    }
+
+    private var jobRows: some View {
+        VStack(spacing: 8) {
+            ForEach(model.queue.jobs) { job in
+                JobRow(job: job, confirm: showTitleWindow, cancel: { model.queue.cancel(job) },
+                       retry: { model.queue.retryDelivery(job) }, ripAgain: { model.queue.ripAgain(job) })
+            }
+        }
     }
 
     private var header: some View {
@@ -85,7 +93,7 @@ struct MenuView: View {
     }
 
     private func showTitleWindow() {
-        openWindow(id: WindowID.title)
+        TitleWindowPresenter.shared.show(model)
         NSApp.activate()
     }
 }
@@ -94,6 +102,8 @@ struct JobRow: View {
     let job: Job
     let confirm: () -> Void
     let cancel: () -> Void
+    var retry: () -> Void = {}
+    var ripAgain: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -101,8 +111,15 @@ struct JobRow: View {
                 Image(systemName: icon).foregroundStyle(tint)
                 Text(job.displayName).lineLimit(1)
                 Spacer()
-                if job.state.needsUser {
+                if job.state == .needsConfirmation, job.earlierAttempt != nil {
+                    Button("Rip Again", action: ripAgain).controlSize(.small)
+                    Button("Other Film…", action: confirm).controlSize(.small)
+                } else if job.state.needsUser {
                     Button("Confirm…", action: confirm).controlSize(.small)
+                } else if case .waitingForLibrary = job.state {
+                    Button("Retry Copy", action: retry).controlSize(.small)
+                    Button(action: cancel) { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.borderless).foregroundStyle(.secondary).help("Give up (the encoded film stays in the working folder)")
                 } else if !job.state.isFinished {
                     Button(action: cancel) { Image(systemName: "xmark.circle.fill") }
                         .buttonStyle(.borderless).foregroundStyle(.secondary).help("Cancel")
@@ -112,6 +129,10 @@ struct JobRow: View {
                 ProgressView(value: progress)
             }
             Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+            ForEach(job.warnings, id: \.self) { warning in
+                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(.orange).lineLimit(3)
+            }
         }
         .padding(8)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
@@ -120,10 +141,13 @@ struct JobRow: View {
     private var status: String {
         switch job.state {
         case .reading, .ripping, .processing: return job.step
-        case .needsConfirmation: return "Waiting for you to confirm the title"
+        case .needsConfirmation:
+            if let earlier = job.earlierAttempt { return "Same disc as before: rip \(earlier.displayName) again?" }
+            return "Waiting for you to confirm the title"
         case .needsTitlePick: return "Several titles fit: pick one"
         case .waitingToRip: return "Waiting for the drive"
         case .waitingToProcess: return "Ripped; waiting to encode"
+        case .waitingForLibrary(let reason): return reason
         case .done: return job.notes.last ?? (job.isDryRun ? "Dry run finished" : "Done")
         case .failed(let reason): return reason
         case .cancelled: return "Cancelled"
@@ -136,6 +160,7 @@ struct JobRow: View {
         case .failed: return "xmark.octagon.fill"
         case .cancelled: return "minus.circle"
         case .needsConfirmation, .needsTitlePick: return "questionmark.circle.fill"
+        case .waitingForLibrary: return "externaldrive.badge.exclamationmark"
         default: return job.disc.kind == .dvd ? "opticaldisc" : "opticaldisc.fill"
         }
     }
@@ -144,7 +169,7 @@ struct JobRow: View {
         switch job.state {
         case .done: return .green
         case .failed: return .red
-        case .needsConfirmation, .needsTitlePick: return .orange
+        case .needsConfirmation, .needsTitlePick, .waitingForLibrary: return .orange
         default: return .secondary
         }
     }

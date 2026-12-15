@@ -82,7 +82,7 @@ struct AppSupportTests {
         var mounted: URL?
         var mountTo: URL?
         func mountPoint(for share: SMBShare) -> URL? { mounted }
-        func mount(_ share: SMBShare) async throws -> URL {
+        func mount(_ share: SMBShare, allowUI: Bool) async throws -> URL {
             if let mounted { return mounted }
             guard let mountTo else { throw MountError.failed(share: share.share, status: 64) }
             return mountTo
@@ -122,6 +122,6 @@ struct AppSupportTests {
         let share = try #require(SMBShare("smb://disc-to-plex-test.invalid/media"))
         let mounter = SMBMounter(allowUI: false)
         #expect(mounter.mountPoint(for: share) == nil)
-        await #expect(throws: MountError.self) { try await mounter.mount(share) }
+        await #expect(throws: MountError.self) { try await mounter.mount(share, allowUI: true) }
     }
 }

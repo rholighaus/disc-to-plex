@@ -27,6 +27,7 @@ enum Snapshot {
         try await until { ripping.state == .ripping && (ripping.progress ?? 0) > 0 }
 
         try render(MenuView(model: model), to: folder.appending(path: "menu.png"))
+        try await renderRecovery(temp: temp, secrets: secrets, to: folder.appending(path: "menu-recovery.png"))
         try render(TitleWindow(model: model), to: folder.appending(path: "title.png"))
         try render(TitlePicker(job: waiting, titles: SampleReader.titles, pick: { _ in }), to: folder.appending(path: "title-picker.png"))
         try render(GeneralSettings(model: model).frame(width: 560), to: folder.appending(path: "settings-general.png"))
@@ -35,6 +36,32 @@ enum Snapshot {
         try render(AccountSettings(secrets: secrets).frame(width: 560), to: folder.appending(path: "settings-accounts.png"))
         try render(PlexSettings(model: model).frame(width: 560), to: folder.appending(path: "settings-plex.png"))
         try? FileManager.default.removeItem(at: temp)
+    }
+
+    /// The menu after a drive dropout (Rip Again) and an unreachable share (Retry Copy).
+    /// Everything stays inside `temp`.
+    static func renderRecovery(temp: URL, secrets: SecretStore, to url: URL) async throws {
+        var settings = AppSettings()
+        settings.behaviour.ejectWhenDone = false      // a live performer: never eject a real disk
+        let config = PipelineConfig(settings: settings, destinationRoot: temp.appending(path: "library"),
+                                    workingFolder: temp.appending(path: "work"))
+        let model = AppModel(store: SettingsStore(folder: temp.appending(path: "recovery")), secrets: secrets, services: {
+            JobServices(reader: QuickReader(), processor: UnreachableLibrary(), lookup: SampleLookup(),
+                        performer: LivePerformer(removableRoots: [config.workingFolder]), config: config)
+        }, live: false)
+        let lost = model.queue.add(DetectedDisc(bsdName: "disk6", volumeLabel: "57032D1D2D3D4", kind: .dvd, source: .device("/dev/rdisk6")))
+        try await until { lost.state == .needsConfirmation }
+        model.queue.confirm(lost, movie: TMDBMovie(id: 11708, title: "Chitty Chitty Bang Bang", releaseDate: "1968-12-16", runtime: 145))
+        try await until { lost.state == .ripping || lost.state == .processing || lost.state.isFinished }
+        if lost.state == .ripping { model.queue.driveLost(lost) }
+        // The rip finished too fast to drop out: use a slower second try for the Rip Again row.
+        let back = model.queue.add(DetectedDisc(bsdName: "disk7", volumeLabel: "57032D1D2D3D4", kind: .dvd, source: .device("/dev/rdisk7")))
+        try await until { back.state == .needsConfirmation }
+        let copy = model.queue.add(DetectedDisc(bsdName: "disk8", volumeLabel: "SAMPLE_FILM", kind: .dvd, source: .device("/dev/rdisk8")))
+        try await until { copy.state == .needsConfirmation }
+        model.queue.confirm(copy, movie: TMDBMovie(id: 101, title: "Sample Film", releaseDate: "2019-10-04", runtime: 133))
+        try await until { if case .waitingForLibrary = copy.state { true } else { false } }
+        try render(MenuView(model: model), to: url)
     }
 
     static func until(_ condition: () -> Bool) async throws {
@@ -84,6 +111,9 @@ struct SampleProcessor: FilmProcessing {
     func run(_ job: FilmJob, config: PipelineConfig, onEvent: @escaping @Sendable (PipelineEvent) -> Void) async throws -> PipelineReport {
         throw CancellationError()
     }
+    func deliver(_ prepared: PreparedFilm, to root: URL, onEvent: @escaping @Sendable (PipelineEvent) -> Void) async throws -> PipelineReport {
+        throw CancellationError()
+    }
 }
 
 struct SampleLookup: TitleLookup {
@@ -94,5 +124,37 @@ struct SampleLookup: TitleLookup {
             TMDBMovie(id: 103, title: "\(query.title) (Remake)", releaseDate: "1986-03-01", runtime: 95),
         ]
         return TitleMatcher.rank(films, query: query, discRuntimeSeconds: discRuntimeSeconds)
+    }
+}
+
+/// Rips instantly into a 1-byte file (snapshot only).
+struct QuickReader: DiscReading {
+    func info(_ source: MakeMKVArguments.Source, onProgress: (@Sendable (RipProgress) -> Void)?) async throws -> DiscInfo {
+        try await SampleReader().info(source, onProgress: onProgress)
+    }
+    func rip(_ source: MakeMKVArguments.Source, title: Int, into folder: URL, onProgress: (@Sendable (RipProgress) -> Void)?) async throws -> URL {
+        onProgress?(RipProgress(step: "Saving to MKV file", fraction: 0.73))
+        try await Task.sleep(for: .milliseconds(300))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appending(path: "title_t00.mkv")
+        try Data([0]).write(to: file)
+        return file
+    }
+}
+
+/// Encodes "fine", then finds the share gone (snapshot only).
+struct UnreachableLibrary: FilmProcessing {
+    func run(_ job: FilmJob, config: PipelineConfig, onEvent: @escaping @Sendable (PipelineEvent) -> Void) async throws -> PipelineReport {
+        let probe = #"{"streams":[{"index":0,"codec_type":"video","codec_name":"mpeg2video","width":720,"height":576}],"format":{}}"#
+        let media = try FFProbeParser.parse(Data(probe.utf8))
+        let plan = try MediaPlanner.plan(media, context: PlanningContext(discKind: .dvd, originalLanguage: .english),
+                                         preferences: PlanningPreferences())
+        let folder = config.workingFolder.appending(path: "job-\(job.movie.id)")
+        let prepared = PreparedFilm(movie: job.movie, jobFolder: folder, encoded: folder.appending(path: "film.mkv"), subtitles: [:],
+                                    missingSubtitles: [:], plan: plan, scanType: nil, notes: [], settings: config.settings)
+        throw PipelineError.libraryUnavailable(prepared, reason: "The share disconnected before the copy (/Volumes/Films is gone). The encoded film is kept.")
+    }
+    func deliver(_ prepared: PreparedFilm, to root: URL, onEvent: @escaping @Sendable (PipelineEvent) -> Void) async throws -> PipelineReport {
+        throw CancellationError()
     }
 }

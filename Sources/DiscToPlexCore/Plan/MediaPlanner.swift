@@ -23,7 +23,12 @@ public struct PlanningPreferences: Sendable, Equatable {
     public enum VideoMode: String, Sendable, Equatable, Codable { case hevc, remux }
 
     public var videoMode: VideoMode = .hevc
+    /// `-q:v` for HD and 4K.
     public var hevcQuality: Int = 65
+    /// `-q:v` for SD (up to 576 lines): the same number gives far more bits per pixel there.
+    public var hevcQualitySD: Int = 53
+
+    public func hevcQuality(height: Int) -> Int { height <= 576 ? hevcQualitySD : hevcQuality }
     /// Copy video that is already HEVC (UHD) instead of re-encoding it.
     public var copyHEVCSources = false
     public var keepOriginalAudio = true
@@ -64,8 +69,9 @@ public enum MediaPlanner {
             action = .copy
             notes.append("Video: source is already HEVC; copied.")
         case .hevc:
-            action = .encodeHEVC(quality: preferences.hevcQuality)
-            notes.append("Video: HEVC Main 10 (VideoToolbox, q \(preferences.hevcQuality)) at native \(v.width)×\(v.height).")
+            let quality = preferences.hevcQuality(height: v.height)
+            action = .encodeHEVC(quality: quality)
+            notes.append("Video: HEVC Main 10 (VideoToolbox, q \(quality)) at native \(v.width)×\(v.height).")
         }
 
         var deinterlace = VideoPlan.Deinterlace.none

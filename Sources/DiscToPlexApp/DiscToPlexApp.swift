@@ -35,12 +35,6 @@ struct DiscToPlexApp: App {
         }
         .menuBarExtraStyle(.window)
 
-        Window("Confirm Title", id: WindowID.title) {
-            TitleWindow(model: model)
-        }
-        .windowResizability(.contentSize)
-        .defaultPosition(.center)
-
         Settings {
             SettingsView(model: model)
         }
@@ -48,20 +42,12 @@ struct DiscToPlexApp: App {
 
 }
 
-/// The status-item icon. It is always alive (unlike the menu content), so it is also
-/// where the title window gets opened when a disc needs confirming.
+/// The status-item icon.
 struct MenuLabel: View {
     let model: AppModel
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Image(systemName: icon)
-            .onChange(of: model.wantsTitleWindow) { _, wants in
-                guard wants else { return }
-                model.wantsTitleWindow = false
-                openWindow(id: WindowID.title)
-                NSApp.activate()
-            }
     }
 
     private var icon: String {
@@ -70,6 +56,3 @@ struct MenuLabel: View {
     }
 }
 
-enum WindowID {
-    static let title = "title"
-}

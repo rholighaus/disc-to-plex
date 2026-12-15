@@ -1,0 +1,36 @@
+import AppKit
+import SwiftUI
+
+/// Shows the title window from AppKit. A SwiftUI `Window` scene can only be opened with
+/// `openWindow` from a live view, and neither the menu-bar label nor the closed menu is
+/// one, so a disc needing confirmation never brought the window up by itself.
+@MainActor
+final class TitleWindowPresenter: NSObject, NSWindowDelegate {
+    static let shared = TitleWindowPresenter()
+    private var window: NSWindow?
+
+    func show(_ model: AppModel) {
+        if window == nil {
+            let host = NSHostingController(rootView: TitleWindow(model: model, close: { [weak self] in self?.close() }))
+            host.sizingOptions = [.preferredContentSize]
+            let w = NSWindow(contentViewController: host)
+            w.title = "Confirm Title"
+            w.styleMask = [.titled, .closable]
+            w.isReleasedWhenClosed = false
+            // A disc is waiting on this window: keep it above other apps' windows. Since
+            // macOS 14 an app in the background may only ask to come forward, and the
+            // request is often ignored, so the window opened behind everything else.
+            w.level = .floating
+            w.delegate = self
+            window = w
+            w.center()
+        }
+        NSApp.activate()
+        window?.orderFrontRegardless()
+        window?.makeKey()
+    }
+
+    func close() { window?.close() }
+
+    func windowWillClose(_ notification: Notification) { window = nil }
+}

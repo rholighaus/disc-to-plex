@@ -56,7 +56,10 @@ public struct Settings: Codable, Sendable, Equatable {
 
     public struct Encoding: Codable, Sendable, Equatable {
         public var videoMode: PlanningPreferences.VideoMode = .hevc
+        /// VideoToolbox `-q:v` for HD and 4K sources (not yet calibrated).
         public var hevcQuality = 65
+        /// `-q:v` for SD (DVD) sources; 53 calibrated on a real DVD (docs/DECISIONS.md).
+        public var hevcQualitySD = 53
         public var copyHEVCSources = false
         public var keepOriginalAudio = true
         public var eac3BitrateKbps = 640
@@ -88,6 +91,7 @@ public struct Settings: Codable, Sendable, Equatable {
         var p = PlanningPreferences()
         p.videoMode = encoding.videoMode
         p.hevcQuality = min(max(encoding.hevcQuality, 1), 100)
+        p.hevcQualitySD = min(max(encoding.hevcQualitySD, 1), 100)
         p.copyHEVCSources = encoding.copyHEVCSources
         p.keepOriginalAudio = encoding.keepOriginalAudio
         p.eac3BitrateKbps = encoding.eac3BitrateKbps
@@ -213,6 +217,7 @@ extension Settings.Encoding {
         self.init()
         videoMode = c.value(.videoMode, or: d.videoMode)
         hevcQuality = c.value(.hevcQuality, or: d.hevcQuality)
+        hevcQualitySD = c.value(.hevcQualitySD, or: d.hevcQualitySD)
         copyHEVCSources = c.value(.copyHEVCSources, or: d.copyHEVCSources)
         keepOriginalAudio = c.value(.keepOriginalAudio, or: d.keepOriginalAudio)
         eac3BitrateKbps = c.value(.eac3BitrateKbps, or: d.eac3BitrateKbps)

@@ -20,7 +20,7 @@ public enum LabelCleaner {
         if let name = discName?.trimmingCharacters(in: .whitespaces), looksLikeProperTitle(name) {
             return clean(name, currentYear: currentYear, keepCase: true)
         }
-        for candidate in [volumeLabel, discName].compactMap({ $0 }) {
+        for candidate in [volumeLabel, discName].compactMap({ $0 }) where !isMeaningless(candidate) {
             if let q = clean(candidate, currentYear: currentYear), !q.title.isEmpty { return q }
         }
         return nil
@@ -59,6 +59,27 @@ public enum LabelCleaner {
         let title = keepCase ? tokens.joined(separator: " ") : titleCase(tokens)
         return TitleQuery(title: title, yearHint: yearHint)
     }
+
+    /// Labels that name no film: authoring defaults ("DVD_VIDEO") and codes such as
+    /// "57032D1D2D3D4" (letters only as single characters among digits), or long digit
+    /// strings. Searching TMDB for them only finds nonsense, so the search box stays empty.
+    /// Short numbers stay ("1917", "300").
+    public static func isMeaningless(_ label: String) -> Bool {
+        let upper = label.uppercased()
+        let compact = upper.filter { $0.isLetter || $0.isNumber }
+        if compact.isEmpty || genericLabels.contains(compact) { return true }
+        let hasDigit = compact.contains(where: \.isNumber)
+        let hasWord = upper.range(of: "[A-Z]{2,}", options: .regularExpression) != nil
+        if hasDigit && !hasWord && compact.contains(where: \.isLetter) { return true }
+        if compact.allSatisfy(\.isNumber) && compact.count > 4 { return true }
+        return false
+    }
+
+    /// Authoring-tool defaults, compared without separators.
+    static let genericLabels: Set<String> = [
+        "DVD", "DVDVIDEO", "DVDVOLUME", "DVDROM", "VIDEOTS", "VIDEO", "DISC", "DISK", "MOVIE",
+        "BDROM", "BLURAY", "BDMV", "NONAME", "UNTITLED", "NEWVOLUME", "VOLUME", "CDROM",
+    ]
 
     static func looksLikeProperTitle(_ s: String) -> Bool {
         guard !s.isEmpty, !s.contains("_") else { return false }

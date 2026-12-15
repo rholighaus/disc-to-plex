@@ -115,7 +115,13 @@ struct EncodingSettings: View {
                 Text("Keep original (remux)").tag(PlanningPreferences.VideoMode.remux)
             }
             if settings.videoMode == .hevc {
-                LabeledContent("Quality") {
+                LabeledContent("Quality, DVD") {
+                    HStack {
+                        Slider(value: Binding(get: { Double(settings.hevcQualitySD) }, set: { settings.hevcQualitySD = Int($0) }), in: 40...90, step: 1)
+                        Text("\(settings.hevcQualitySD)").monospacedDigit().frame(width: 30)
+                    }
+                }
+                LabeledContent("Quality, HD and 4K") {
                     HStack {
                         Slider(value: Binding(get: { Double(settings.hevcQuality) }, set: { settings.hevcQuality = Int($0) }), in: 40...90, step: 1)
                         Text("\(settings.hevcQuality)").monospacedDigit().frame(width: 30)

@@ -49,8 +49,15 @@ public enum DestinationError: Error, Equatable, CustomStringConvertible {
 }
 
 public protocol DestinationResolving: Sendable {
-    /// The library root, mounting the share if needed.
+    /// The library root, mounting the share if needed, silently (saved password only).
     func root() async throws -> URL
+    /// The same, but macOS may show its sign-in window if the silent try fails. Only for
+    /// something the user just did (Connect, Confirm, Retry).
+    func root(allowUI: Bool) async throws -> URL
+}
+
+extension DestinationResolving {
+    public func root(allowUI: Bool) async throws -> URL { try await root() }
 }
 
 /// Where `Movies/…` goes: a local folder, or a folder on an SMB share.
@@ -73,13 +80,15 @@ public struct Destination: DestinationResolving {
         }
     }
 
-    public func root() async throws -> URL {
+    public func root() async throws -> URL { try await root(allowUI: false) }
+
+    public func root(allowUI: Bool) async throws -> URL {
         switch settings.kind {
         case .local: return try local().get()
         case .smb:
             guard let share = SMBShare(settings.smbURL) else { throw DestinationError.notConfigured }
             let mount: URL
-            do { mount = try await mounter.mount(share) }
+            do { mount = try await mounter.mount(share, allowUI: allowUI) }
             catch { throw DestinationError.mountFailed(String(describing: error)) }
             return try existing(share.root(in: mount)).get()
         }

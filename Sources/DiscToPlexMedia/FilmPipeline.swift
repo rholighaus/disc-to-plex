@@ -21,10 +21,43 @@ public struct PipelineConfig: Sendable {
     /// Staging area for encodes and subtitles.
     public var workingFolder: URL
 
-    public init(settings: Settings, destinationRoot: URL, workingFolder: URL) {
+    /// Looks up the library root again right before the copy (the share may have gone
+    /// during a long encode). nil keeps `destinationRoot`.
+    public var reconnect: (@Sendable () async throws -> URL)?
+
+    public init(settings: Settings, destinationRoot: URL, workingFolder: URL,
+                reconnect: (@Sendable () async throws -> URL)? = nil) {
         self.settings = settings
         self.destinationRoot = destinationRoot
         self.workingFolder = workingFolder
+        self.reconnect = reconnect
+    }
+}
+
+/// An encoded film with its sidecars in the working folder, waiting to be copied into
+/// the library. Kept when the copy can't happen, so a retry needs no re-encode.
+public struct PreparedFilm: Sendable {
+    public var movie: TMDBMovie
+    public var jobFolder: URL
+    public var encoded: URL
+    public var subtitles: [SubtitleKind: URL]
+    public var missingSubtitles: [SubtitleKind: String]
+    public var plan: MediaPlan
+    public var scanType: ScanType?
+    public var notes: [String]
+    public var settings: Settings
+
+    public init(movie: TMDBMovie, jobFolder: URL, encoded: URL, subtitles: [SubtitleKind: URL], missingSubtitles: [SubtitleKind: String],
+                plan: MediaPlan, scanType: ScanType?, notes: [String], settings: Settings) {
+        self.movie = movie
+        self.jobFolder = jobFolder
+        self.encoded = encoded
+        self.subtitles = subtitles
+        self.missingSubtitles = missingSubtitles
+        self.plan = plan
+        self.scanType = scanType
+        self.notes = notes
+        self.settings = settings
     }
 }
 
@@ -50,9 +83,21 @@ public struct PipelineReport: Sendable {
     public var notes: [String]
 }
 
-public enum PipelineError: Error, Equatable {
+public enum PipelineError: Error, Equatable, CustomStringConvertible {
     case alreadyInLibrary(URL)
     case probeFailed(String)
+    /// The encode is done but the library can't be reached; `prepared` is kept for a retry.
+    case libraryUnavailable(PreparedFilm, reason: String)
+
+    public var description: String {
+        switch self {
+        case .alreadyInLibrary(let url): return "Already in the library: \(url.path)"
+        case .probeFailed(let reason): return "Could not read the rip: \(reason)"
+        case .libraryUnavailable(_, let reason): return reason
+        }
+    }
+
+    public static func == (a: Self, b: Self) -> Bool { a.description == b.description }
 }
 
 /// Probe → measure interlacing → plan → encode → subtitles → copy → clean up.
@@ -138,6 +183,7 @@ public struct FilmPipeline: Sendable {
         for target in plan.subtitles {
             onEvent(.subtitles(target.wanted))
             var reasons: [String] = []
+            var failed = false
             for source in target.sources where produced[source.produces] == nil {
                 let file = jobFolder.appending(path: "\(base).\(source.language.alpha2 ?? source.language.code)\(suffix(source.produces)).srt")
                 do {
@@ -148,34 +194,96 @@ public struct FilmPipeline: Sendable {
                     reasons.append(describe(source) + ": nothing usable")
                 } catch {
                     reasons.append(describe(source) + ": \(error)")
+                    failed = true
                 }
             }
             if !target.sources.contains(where: { produced[$0.produces] != nil }) {
+                // Most films have no forced lines (they are only for foreign-language
+                // passages), so an empty forced track is normal: a note, not a warning.
+                if target.wanted == .forced, !failed {
+                    notes.append("Subtitles: no forced lines on the disc (\(reasons.joined(separator: "; "))).")
+                    continue
+                }
                 missing[target.wanted] = reasons.joined(separator: "; ")
                 notes.append("Subtitles: no \(target.wanted.rawValue) file. \(missing[target.wanted]!).")
             }
         }
 
-        // 6. Copy into the library (never overwrites).
+        let prepared = PreparedFilm(movie: movie, jobFolder: jobFolder, encoded: encoded, subtitles: produced,
+                                    missingSubtitles: missing, plan: plan, scanType: scanType, notes: notes, settings: settings)
+
+        // 6. Find the library again: the share may have gone during the encode.
+        let root: URL
+        if let reconnect = config.reconnect {
+            do { root = try await reconnect() }
+            catch { throw PipelineError.libraryUnavailable(prepared, reason: "Couldn't reach the library: \(error)") }
+        } else {
+            root = config.destinationRoot
+        }
+        return try await deliver(prepared, to: root, onEvent: onEvent)
+    }
+
+    /// Copies a prepared film into the library and cleans up. Safe to call again after an
+    /// interrupted copy: files already copied in full are kept, nothing is overwritten.
+    public func deliver(_ prepared: PreparedFilm, to root: URL,
+                        onEvent: @escaping @Sendable (PipelineEvent) -> Void = { _ in }) async throws -> PipelineReport {
+        let movie = prepared.movie
+        let naming = prepared.settings.naming
+        let videoPath = root.appending(path: naming.moviePath(title: movie.title, year: movie.year, tmdbID: movie.id))
         onEvent(.copying)
-        try await performer.perform(.createDirectory(videoPath.deletingLastPathComponent()))
-        try await performer.perform(.copy(from: encoded, to: videoPath))
         var subtitlePaths: [SubtitleKind: URL] = [:]
-        for (kind, file) in produced.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
-            let dest = config.destinationRoot.appending(path: naming.subtitlePath(title: movie.title, year: movie.year, tmdbID: movie.id, language: .english, kind: kind))
-            try await performer.perform(.copy(from: file, to: dest))
-            subtitlePaths[kind] = dest
+        do {
+            // A share mount point that has gone: don't let createDirectory try /Volumes.
+            if root.path.hasPrefix("/Volumes/"), !FileManager.default.fileExists(atPath: root.path) {
+                throw DestinationError.missingFolder(root.path)
+            }
+            try await performer.perform(.createDirectory(videoPath.deletingLastPathComponent()))
+            try await copyUnlessDone(prepared.encoded, to: videoPath)
+            for (kind, file) in prepared.subtitles.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+                let dest = root.appending(path: naming.subtitlePath(title: movie.title, year: movie.year, tmdbID: movie.id, language: .english, kind: kind))
+                try await copyUnlessDone(file, to: dest)
+                subtitlePaths[kind] = dest
+            }
+        } catch let error as ActionError {
+            throw error                     // e.g. a different file already there: not a connection problem
+        } catch {
+            throw PipelineError.libraryUnavailable(prepared, reason: Self.copyFailure(error, root: root))
         }
 
         // 7. Clean up.
-        if !settings.behaviour.keepTempFiles {
-            try await performer.perform(.remove(jobFolder))
+        if !prepared.settings.behaviour.keepTempFiles {
+            try await performer.perform(.remove(prepared.jobFolder))
         }
 
         onEvent(.finished)
-        return PipelineReport(dryRun: performer.isDryRun, plan: plan, scanType: scanType, videoPath: videoPath,
-                              subtitlePaths: subtitlePaths, missingSubtitles: missing, actions: log.actions,
-                              notes: plan.notes + notes)
+        return PipelineReport(dryRun: performer.isDryRun, plan: prepared.plan, scanType: prepared.scanType, videoPath: videoPath,
+                              subtitlePaths: subtitlePaths, missingSubtitles: prepared.missingSubtitles, actions: log.actions,
+                              notes: prepared.plan.notes + prepared.notes)
+    }
+
+    /// A file of the same size at the destination is our own finished copy from an
+    /// earlier try; anything else goes through `.copy`, which never overwrites.
+    private func copyUnlessDone(_ file: URL, to dest: URL) async throws {
+        let fm = FileManager.default
+        if !performer.isDryRun, fm.fileExists(atPath: dest.path),
+           let a = try? fm.attributesOfItem(atPath: file.path)[.size] as? Int,
+           let b = try? fm.attributesOfItem(atPath: dest.path)[.size] as? Int, a == b {
+            return
+        }
+        try await performer.perform(.copy(from: file, to: dest))
+    }
+
+    /// "No permission" under /Volumes usually means the share has gone and the path now
+    /// points into the root-owned /Volumes folder.
+    static func copyFailure(_ error: Error, root: URL) -> String {
+        if root.path.hasPrefix("/Volumes/"), !FileManager.default.fileExists(atPath: root.path) {
+            return "The share disconnected before the copy (\(root.path) is gone). The encoded film is kept."
+        }
+        if let ns = error as NSError?, ns.domain == NSCocoaErrorDomain,
+           [NSFileWriteNoPermissionError, NSFileWriteVolumeReadOnlyError].contains(ns.code) {
+            return "The library refused the copy (no write permission in \(root.path)). The encoded film is kept."
+        }
+        return "Copying to the library failed: \(error.localizedDescription) The encoded film is kept."
     }
 
     struct SubtitleContext {

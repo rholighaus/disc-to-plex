@@ -34,6 +34,9 @@ final class GatedProcessor: FilmProcessing, @unchecked Sendable {
                               videoPath: config.destinationRoot.appending(path: "x.mkv"), subtitlePaths: [:], missingSubtitles: [:],
                               actions: [], notes: ["processed \(job.movie.id)"])
     }
+    func deliver(_ prepared: PreparedFilm, to root: URL, onEvent: @escaping @Sendable (PipelineEvent) -> Void) async throws -> PipelineReport {
+        throw CancellationError()
+    }
     func releaseAll() { lock.withLock { gates.forEach { $0.resume() }; gates = [] } }
     var startedIDs: [Int] { lock.withLock { started } }
 }

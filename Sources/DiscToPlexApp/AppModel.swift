@@ -12,8 +12,8 @@ final class AppModel {
     }
     private(set) var tools = ToolStatus()
     private(set) var lastError: String?
-    /// Raised when a job needs the title window; the menu view opens it.
-    var wantsTitleWindow = false
+    /// false in snapshot mode: no windows, notifications or disc watching.
+    @ObservationIgnored private let live: Bool
 
     let queue: JobQueue
     let plex: PlexAccount
@@ -28,6 +28,7 @@ final class AppModel {
          services: (@MainActor () -> JobServices)? = nil, live: Bool = true) {
         self.store = store
         self.secrets = secrets
+        self.live = live
         let loaded = store.load()
         settings = loaded
         plex = PlexAccount(secrets: secrets)
@@ -44,7 +45,8 @@ final class AppModel {
         watcher?.onRemove = { [weak self] bsd in
             guard let self, let job = self.queue.job(forBSDName: bsd), !job.state.isFinished else { return }
             switch job.state {
-            case .reading, .needsConfirmation, .needsTitlePick, .waitingToRip, .ripping: self.queue.cancel(job)
+            case .ripping: self.queue.driveLost(job)
+            case .reading, .needsConfirmation, .needsTitlePick, .waitingToRip: self.queue.cancel(job)
             default: break   // already ripped: processing goes on
             }
         }
@@ -115,7 +117,7 @@ final class AppModel {
     /// Settings → "Connect": mounts the share now (macOS may ask for the password).
     func connectDestination() async -> String {
         do {
-            let root = try await Destination(settings.destination).root()
+            let root = try await Destination(settings.destination).root(allowUI: true)
             return "Connected: films go to \(root.appending(path: settings.destination.moviesFolder).path)"
         } catch {
             return "\(error)"
@@ -171,13 +173,18 @@ final class AppModel {
 
     private func jobChanged(_ job: Job) {
         switch job.state {
+        case .needsConfirmation where job.earlierAttempt != nil:
+            // The menu row offers "Rip Again"; no title window for a disc already confirmed.
+            notifier?.post(title: "Same disc as before", body: "Rip \(job.earlierAttempt?.displayName ?? "it") again from the menu.")
         case .needsConfirmation, .needsTitlePick:
-            wantsTitleWindow = true
+            if live { TitleWindowPresenter.shared.show(self) }
             notifier?.post(title: "Confirm the title", body: job.disc.volumeLabel ?? "Disc inserted")
         case .done:
             notifier?.post(title: job.isDryRun ? "Dry run finished" : "Ready in Plex", body: job.displayName)
         case .failed(let reason):
             notifier?.post(title: "Failed: \(job.displayName)", body: reason)
+        case .waitingForLibrary(let reason):
+            notifier?.post(title: "Not copied yet: \(job.displayName)", body: reason)
         default:
             break
         }

@@ -11,6 +11,8 @@ public protocol DiscReading: Sendable {
 
 public protocol FilmProcessing: Sendable {
     func run(_ job: FilmJob, config: PipelineConfig, onEvent: @escaping @Sendable (PipelineEvent) -> Void) async throws -> PipelineReport
+    /// Copies an already encoded film into the library (retry after the library was unreachable).
+    func deliver(_ prepared: PreparedFilm, to root: URL, onEvent: @escaping @Sendable (PipelineEvent) -> Void) async throws -> PipelineReport
 }
 
 public protocol TitleLookup: Sendable {
@@ -64,6 +66,8 @@ public enum JobState: Sendable, Equatable {
     case ripping
     case waitingToProcess
     case processing
+    /// Encoded, but the library couldn't be reached; the files wait for "Retry copy".
+    case waitingForLibrary(String)
     case done
     case failed(String)
     case cancelled
@@ -99,7 +103,17 @@ public final class Job: Identifiable {
     public internal(set) var progress: Double?
     public internal(set) var rippedFile: URL?
     public internal(set) var report: PipelineReport?
+    /// The encoded film while it waits for the library (`.waitingForLibrary`).
+    public internal(set) var prepared: PreparedFilm?
+    /// The drive disconnected during this job's rip; a reinserted copy of the disc can
+    /// pick up the confirmed film from here.
+    public internal(set) var lostDrive = false
+    /// This disc was being ripped when the drive disconnected: that job, for "Rip Again".
+    public internal(set) var earlierAttempt: Job?
     public internal(set) var notes: [String] = []
+    /// What the user should see in the menu (a failed eject, missing subtitles), unlike
+    /// `notes`, which also log every routine step.
+    public internal(set) var warnings: [String] = []
 
     public var isDryRun: Bool { services.performer.isDryRun }
 
@@ -177,6 +191,57 @@ public final class JobQueue {
         job.matches = try await lookup.identify(query: query, discRuntimeSeconds: job.discInfo?.titles.map(\.durationSeconds).max())
     }
 
+    /// "Retry copy": reconnects (the sign-in window may show: the user asked) and copies
+    /// the kept encode into the library. No re-encode.
+    public func retryDelivery(_ job: Job) {
+        guard case .waitingForLibrary = job.state, let prepared = job.prepared else { return }
+        set(job, .processing)
+        job.step = "Connecting to the library"
+        tasks[job.id] = Task {
+            let services = job.services
+            do {
+                let root = try await services.destination.root(allowUI: true)
+                guard job.state == .processing else { return }
+                let report = try await services.processor.deliver(prepared, to: root, onEvent: { event in
+                    Task { @MainActor in Self.apply(event, to: job) }
+                })
+                guard job.state == .processing else { return }
+                job.prepared = nil
+                await finish(job, report: report)
+            } catch {
+                guard job.state == .processing else { return }
+                failOrWait(job, error)
+            }
+        }
+    }
+
+    /// The disc vanished while ripping (usually a USB drive dropping off). Unlike a
+    /// cancel, it says so, and the confirmed film is kept for when the disc comes back.
+    public func driveLost(_ job: Job) {
+        guard job.state == .ripping else { cancel(job); return }
+        let percent = job.progress.map { " at \(Int($0 * 100))%" } ?? ""
+        tasks[job.id]?.cancel()
+        job.lostDrive = true
+        job.progress = nil
+        set(job, .failed("The drive disconnected during the rip\(percent). Check the cable or port, then put the disc back in."))
+        pump()
+    }
+
+    /// "Rip Again" for a disc whose earlier rip was cut off: the film and title confirmed
+    /// then, no new confirmation. The old row goes.
+    public func ripAgain(_ job: Job) {
+        guard job.state == .needsConfirmation, let earlier = job.earlierAttempt,
+              let movie = earlier.movie, let title = earlier.title,
+              let same = job.discInfo?.titles.first(where: { $0.index == title.index }) else { return }
+        job.movie = movie
+        job.title = same
+        job.titleReason = earlier.titleReason
+        job.earlierAttempt = nil
+        jobs.removeAll { $0 === earlier }
+        set(job, .waitingToRip)
+        pump()
+    }
+
     public func cancel(_ job: Job) {
         guard !job.state.isFinished else { return }
         tasks[job.id]?.cancel()
@@ -206,9 +271,14 @@ public final class JobQueue {
                     job.matches = try await lookup.identify(query: query, discRuntimeSeconds: info.titles.map(\.durationSeconds).max())
                 } catch {
                     job.notes.append("TMDB lookup failed: \(error)")
+                    job.warnings.append("TMDB lookup failed: \(error)")
                 }
             }
             guard job.state == .reading else { return }
+            job.earlierAttempt = jobs.last { earlier in
+                earlier.lostDrive && earlier.movie != nil && earlier.title != nil
+                    && earlier.discInfo.map { $0.isSameDisc(as: info) } == true
+            }
             set(job, .needsConfirmation)
         } catch {
             guard job.state == .reading else { return }
@@ -241,7 +311,8 @@ public final class JobQueue {
         // duplicate before the rip rather than after the encode.
         job.step = "Checking the library"
         do {
-            let root = try await job.services.destination.root()
+            // The user just confirmed the film, so a sign-in window is fine here.
+            let root = try await job.services.destination.root(allowUI: true)
             let existing = root.appending(path: job.services.config.settings.naming.moviePath(title: movie.title, year: movie.year, tmdbID: movie.id))
             if FileManager.default.fileExists(atPath: existing.path) {
                 guard job.state == .ripping else { return }
@@ -290,26 +361,49 @@ public final class JobQueue {
         }
         guard job.state == .processing else { return }
         job.step = "Processing"
+        // Silent: nobody may be at the Mac when a long encode ends.
+        let destination = services.destination
+        config.reconnect = { try await destination.root() }
         let filmJob = FilmJob(rippedFile: file, movie: movie, discKind: job.discInfo?.kind ?? job.disc.kind)
         do {
             let report = try await services.processor.run(filmJob, config: config, onEvent: { event in
                 Task { @MainActor in Self.apply(event, to: job) }
             })
             guard job.state == .processing else { return }
-            job.report = report
-            job.notes += report.notes
-            if !services.config.settings.behaviour.keepTempFiles {
-                try? await services.performer.perform(.remove(file.deletingLastPathComponent()))
-            }
-            if let library = services.library {
-                job.step = "Updating Plex"
-                job.progress = nil
-                job.notes += await library.filmAdded(movie: movie, videoPath: report.videoPath)
-            }
-            job.progress = nil
-            set(job, .done)
+            await finish(job, report: report)
         } catch {
             guard job.state == .processing else { return }
+            failOrWait(job, error)
+        }
+    }
+
+    /// After the copy: remove the rip, tell Plex, done.
+    private func finish(_ job: Job, report: PipelineReport) async {
+        let services = job.services
+        job.report = report
+        job.notes += report.notes
+        for (kind, reason) in report.missingSubtitles.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+            job.warnings.append("No \(kind.rawValue) subtitles: \(reason)")
+        }
+        if let file = job.rippedFile, !services.config.settings.behaviour.keepTempFiles {
+            try? await services.performer.perform(.remove(file.deletingLastPathComponent()))
+        }
+        if let library = services.library, let movie = job.movie {
+            job.step = "Updating Plex"
+            job.progress = nil
+            job.notes += await library.filmAdded(movie: movie, videoPath: report.videoPath)
+        }
+        job.progress = nil
+        set(job, .done)
+    }
+
+    /// An unreachable library keeps the encode and waits for "Retry copy"; anything else fails.
+    private func failOrWait(_ job: Job, _ error: Error) {
+        if case PipelineError.libraryUnavailable(let prepared, let reason) = error {
+            job.prepared = prepared
+            job.progress = nil
+            set(job, .waitingForLibrary(reason))
+        } else {
             set(job, .failed("Processing failed: \(error)"))
         }
     }
@@ -320,6 +414,7 @@ public final class JobQueue {
         job.state = state
         if state.isFinished { tasks[job.id] = nil }
         if state.isFinished || state.needsUser { onChange?(job) }
+        if case .waitingForLibrary = state { onChange?(job) }
         if case .failed(let reason) = state, let library = job.services.library {
             let movie = job.movie, label = job.displayName
             Task {
@@ -338,6 +433,7 @@ public final class JobQueue {
             if job.isDryRun { job.notes.append("Dry run: would eject the disc.") }
         } catch {
             job.notes.append("Could not eject the disc: \(error)")
+            job.warnings.append("Could not eject the disc: \(error)")
         }
     }
 

@@ -25,7 +25,7 @@ struct FFmpegArgumentsTests {
         #expect(maps == ["0:0", "0:1", "0:1"])
         #expect(value(args, "-c:v") == "hevc_videotoolbox")
         #expect(value(args, "-profile:v") == "main10")
-        #expect(value(args, "-vf") == "format=p010le")
+        #expect(value(args, "-vf") == "setfield=prog,format=p010le")
         #expect(value(args, "-c:a:0") == "eac3")
         #expect(value(args, "-b:a:0") == "640k")
         #expect(value(args, "-ac:a:0") == "6")
@@ -40,7 +40,7 @@ struct FFmpegArgumentsTests {
 
     @Test func dvdDeinterlacesAndKeepsAspect() throws {
         let args = FFmpegArguments.encode(plan: try plan("ffprobe-dvd.json", kind: .dvd, lang: "de"), input: "i", output: "o", title: nil)
-        #expect(value(args, "-vf") == "bwdif=mode=send_frame:parity=auto:deint=all,format=p010le")
+        #expect(value(args, "-vf") == "bwdif=mode=send_frame:parity=auto:deint=all,setfield=prog,format=p010le")
         #expect(value(args, "-aspect") == "16:9")
         #expect(value(args, "-c:a:0") == "copy")
         #expect(!args.contains("-metadata"))
@@ -49,7 +49,7 @@ struct FFmpegArgumentsTests {
 
     @Test func telecineChain() throws {
         let args = FFmpegArguments.encode(plan: try plan("ffprobe-dvd.json", kind: .dvd, scan: .telecined), input: "i", output: "o", title: nil)
-        #expect(value(args, "-vf") == "fieldmatch=order=auto:combmatch=full,bwdif=mode=send_frame:deint=interlaced,decimate,format=p010le")
+        #expect(value(args, "-vf") == "fieldmatch=order=auto:combmatch=full,bwdif=mode=send_frame:deint=interlaced,decimate,setfield=prog,format=p010le")
     }
 
     @Test func hdrEncodeTagsColour() throws {

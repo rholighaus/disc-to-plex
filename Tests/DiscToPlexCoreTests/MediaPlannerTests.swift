@@ -99,6 +99,13 @@ struct MediaPlannerTests {
         #expect(plan.video.displayAspectRatio == nil)
     }
 
+    @Test(arguments: [(720, 576, 53), (720, 480, 53), (1280, 720, 65), (1920, 1080, 65), (3840, 2160, 65)])
+    func dvdsGetTheirOwnQuality(width: Int, height: Int, quality: Int) throws {
+        let video = VideoStream(index: 0, codec: "mpeg2video", width: width, height: height)
+        let plan = try MediaPlanner.plan(media(video: video), context: ctx(), preferences: prefs)
+        #expect(plan.video.action == .encodeHEVC(quality: quality))
+    }
+
     @Test func remuxCopiesAndNeverDeinterlaces() throws {
         var p = prefs
         p.videoMode = .remux

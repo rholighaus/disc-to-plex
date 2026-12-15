@@ -39,6 +39,23 @@ struct LabelCleanerTests {
         #expect(q?.title == "Inception")
     }
 
+    @Test(arguments: ["57032D1D2D3D4", "DVD_VIDEO", "DVD_VOLUME", "VIDEO_TS", "dvd", "Movie", "20110315", "A1B2C3"])
+    func meaninglessLabelsGiveNoQuery(label: String) {
+        #expect(LabelCleaner.isMeaningless(label))
+        #expect(LabelCleaner.query(volumeLabel: label, discName: nil, currentYear: 2026) == nil)
+    }
+
+    @Test(arguments: ["1917", "300", "SHREK2", "AVATAR_2009", "X-MEN_UHD", "BLADE_RUNNER_2049", "UP", "M"])
+    func realLabelsAreKept(label: String) {
+        #expect(!LabelCleaner.isMeaningless(label))
+        #expect(LabelCleaner.query(volumeLabel: label, discName: nil, currentYear: 2026) != nil)
+    }
+
+    @Test func meaninglessLabelFallsBackToDiscName() {
+        let q = LabelCleaner.query(volumeLabel: "57032D1D2D3D4", discName: "CHITTY_CHITTY", currentYear: 2026)
+        #expect(q?.title == "Chitty Chitty")
+    }
+
     @Test func emptyLabel() {
         #expect(LabelCleaner.clean("___", currentYear: 2026) == nil)
         #expect(LabelCleaner.query(volumeLabel: nil, discName: nil, currentYear: 2026) == nil)

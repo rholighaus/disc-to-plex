@@ -323,6 +323,28 @@ struct FilmPipelineTests {
         #expect(!FileManager.default.fileExists(atPath: cfg.workingFolder.appending(path: "job-4242").path))
     }
 
+    /// Most films have no forced captions: that is a note, not a missing subtitle.
+    @Test(.enabled(if: toolsAvailable && videoToolboxHEVCWorks)) func noForcedCaptionsIsNotMissing() async throws {
+        let root = try makeTempDir()
+        let sup = root.appending(path: "subs.sup")
+        try TestPGSWriter.sup([
+            .init(start: 0.5, end: 1.5, text: "Where are we going?"),
+            .init(start: 2.5, end: 3.5, text: "I'm not sure."),
+        ]).write(to: sup)
+        let rip = root.appending(path: "rip.mkv")
+        _ = try await SystemProcessRunner().runChecked(try ToolLocator().locate(.ffmpeg), arguments: [
+            "-hide_banner", "-loglevel", "error", "-copyts", "-i", try sample("sample-bluray.mkv").path, "-i", sup.path,
+            "-map", "0:v", "-map", "0:a:0", "-map", "1:0", "-c", "copy", "-metadata:s:s:0", "language=eng", rip.path,
+        ])
+        let cfg = PipelineConfig(settings: Settings(), destinationRoot: root.appending(path: "library"), workingFolder: root.appending(path: "work"))
+        let log = ActionLog()
+        let report = try await FilmPipeline(performer: LivePerformer(removableRoots: [cfg.workingFolder], log: log), log: log)
+            .run(FilmJob(rippedFile: rip, movie: movie, discKind: .bluray), config: cfg)
+        #expect(report.subtitlePaths[.forced] == nil)
+        #expect(report.missingSubtitles[.forced] == nil)
+        #expect(report.notes.contains { $0.contains("no forced lines") })
+    }
+
     func probe(_ url: URL) async throws -> MediaInfo {
         let result = try await SystemProcessRunner().runChecked(try ToolLocator().locate(.ffprobe), arguments: FFmpegArguments.probe(input: url.path))
         return try FFProbeParser.parse(Data(result.stdout.utf8))

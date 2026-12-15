@@ -37,7 +37,7 @@ Other dubs and commentary tracks are dropped. Primary language = TMDB original l
 
 ## Open questions
 - UHD sources are already HEVC. The brief says re-encode by default; copying the video (DV stripped) keeps full quality at ~2–3× the size. Planner supports both via `copyHEVCSources` (default off, per brief).
-- Default VideoToolbox quality (`-q:v`): 65 is a placeholder until calibrated on real discs in Phase 2.
+- Default VideoToolbox quality (`-q:v`) for HD and 4K: 65 is a placeholder until calibrated on a real Blu-ray. SD is calibrated (2026-12-15 below).
 
 ## 2026-12-12: Phase 2 verification (ffmpeg 9.1)
 - `hevc_videotoolbox -profile:v main10` rejects 8-bit input ("Invalid main10 profile with 8 bit input"); `-vf …,format=p010le` fixes it. The command builder always appends it.
@@ -106,6 +106,7 @@ Reading never needs dry-run protection: `ffprobe`, `idet` and `makemkvcon info` 
 - A partial scan actually picking up a new film folder (the request itself is verified, below).
 - What `volumeURLForRemounting` looks like for a share the user mounted in Finder rather than through the app.
 - The webhook reaching an HA automation.
+- `diskutil eject` on a real optical drive.
 
 ## 2026-12-14: Phase 5 against a real setup
 
@@ -117,4 +118,34 @@ Tested with the owner's own Plex server and SMB share (details kept out of this 
 - **An empty Movies folder means the top of the share.** Before, an empty field silently fell back to a `Movies` subfolder, though Settings said films went to the top. The folder looked for among Plex's library folders (for a partial scan) is then the share's own folder name, e.g. share `Films` ↔ Plex folder `/Films`. Before, that case always scanned the whole library.
 - **Library migration tool** (`disc-to-plex-library`): `plan` writes a TSV of every loose file with its new `Title (Year) {tmdb-ID}/Title (Year) {tmdb-ID}.ext` path from Plex's own match; `apply` moves the rows marked `move` (dry run unless `--live`, `--limit N` for a pilot), keeps an undo log, then asks Plex to scan the library; `undo` puts files back. Moves are renames on the share: nothing is copied, deleted or overwritten. Only clean rows are `move`: one file for the film, a TMDB match with a year, and a Plex title that agrees with the file name (edit-distance similarity ≥ 0.8 after dropping track numbers, years, punctuation, edition words, "the"/"and"/"a"). Wrong matches must never be moved, because the `{tmdb-ID}` in the new name would make Plex keep them. File names with "Extended", "Director's Cut", "Final Cut", "Special Edition", "Unrated" or "Theatrical" get Plex's `{edition-…}` tag. On the real library (about 1,100 films) the plan marked about 90% `move`; the rest were wrong or doubtful matches, several files merged into one film, a split film and a file name the Mac and the server see differently.
 - **Before a live migration:** turn off Plex's "Empty trash automatically after every scan", so films whose files moved aren't dropped (with their watch history) before Plex sees them in the new place; pilot a few films first.
-- `diskutil eject` on a real optical drive.
+- **Verified during the migration:** a moved file gets a new Plex `ratingKey` (the old one returns 404), but watch state (`viewCount`, `viewOffset`), `addedAt` and collection membership carry over, once the scan sees the file in its new place. Plex plays the first version of a film that has several. Without Plex Pass the `{edition-…}` tag isn't shown; files of two cuts in one folder become two versions of one film.
+- **Plex's matches by title alone aren't enough.** After the migration, a check of each file's length against TMDB's running time found 23 of about 1,000 moved files matched to another film of the same title: a remake (*Insomnia* 1997 for 2002), a short (*Red* 2017 for *RED* 2010), a namesake (*Family* 2018 for *The Family* 2013), or a different film altogether under a file name Plex trusted (*Malcolm X* was *Naked Lunch*). The title check can't see these, because the titles agree, and the `{tmdb-ID}` in the folder name then locks the wrong match in.
+- **So the planner checks lengths** (`LengthCheck`). For each loose file Plex has matched, the tool reads the film's TMDB running time; where the file's length (Plex's `Media.duration`) doesn't fit within 94–106% (PAL copies run 4% fast), it searches TMDB for films with the same title as the file or Plex's match. The row goes to review when a namesake's running time fits, when the file is under 90% of the running time (wrong film or incomplete file), or when it is over 150% (wrong film, e.g. a short, or a broken file). A longer file with no fitting namesake is taken as a long cut (*Apocalypse Now* Redux, extended editions). Replayed over the real library's original matches it flagged 21 of the 22 known wrong matches whose files still exist (the 22nd, *Godzilla*, was missed only because the replay read the length of the other Godzilla file; with its own 139 minutes the 1998 film fits and the row is flagged, as a unit test checks) and six others: three were the right film in another cut, one a broken file, one 10% short, and one (*Tarzan*) a wrong match nobody had spotted. Without a TMDB key the check is skipped, and the tool says so.
+
+## 2026-12-15: first real DVD, encode quality
+
+- **SD quality calibrated: `-q:v 53`** (`hevcQualitySD`, used for sources up to 576 lines; HD and 4K keep `hevcQuality`). Measured on a 5-minute clip of a PAL DVD (720×576, MPEG-2 at 5.9 Mbit/s), bundled ffmpeg 9.1, `hevc_videotoolbox` Main 10, the app's own arguments:
+
+  | `-q:v` | video Mbit/s | SSIM vs source |
+  |---|---|---|
+  | 40 | 0.85 | 0.941 |
+  | 45 | 1.24 | 0.955 |
+  | 50 | 1.56 | 0.962 |
+  | 52 | 1.78 | 0.965 |
+  | 53 | 2.30 | 0.971 |
+  | 55 | 2.64 | 0.974 |
+  | 60 | 3.42 | 0.978 |
+  | 65 | 5.10 | 0.984 |
+
+  At 65 the encode used almost the source's own bitrate (the 140-minute film came to 4.9 GB). At 50 and below faces smear and fine lettering goes soft in a side-by-side crop; 53 is the lowest step before that, and VideoToolbox's steps are uneven (52→53 jumps from 1.8 to 2.3 Mbit/s). One film and one scene: recheck on a grainier DVD.
+- **Encodes are marked progressive** with `setfield=prog` before `format=p010le`. Without it the DVD's interlaced field order (`tt`/`tb`) is carried into the output even when the picture is progressive (idet: 1,501 of 1,501 frames progressive), and Plex shows "480i". `-field_order progressive` as an output option does not change the flag with `hevc_videotoolbox` + Matroska; `setfield=prog` does (both checked with ffprobe).
+- **DVD video is CSS-encrypted on the volume:** reading `VIDEO_TS/*.VOB` directly gives undecodable MPEG-2. Any read of a protected DVD goes through MakeMKV.
+- **A mounted share can disappear during a job.** The first live DVD job resolved the SMB destination when processing started; the share was gone by the time of the copy (about 10 minutes later), and the copy failed with a misleading "no permission" error (`/Volumes` is root's). The library root must be checked, and remounted, right before the copy.
+- **Ad hoc signing re-prompts for Keychain access on every build**: the designated requirement is the build's cdhash, so "Always Allow" covers one build only. A stable signing identity fixes it (planned with the Developer ID in Phase 6).
+
+- **Recovery behaviour (from the first live DVD run):**
+  - Processing is prepare (encode, subtitles) then deliver (copy). Before delivering, the library root is looked up again, silently. If the share can't be reached, the job waits in `waitingForLibrary` with the encode kept; "Retry Copy" reconnects (sign-in window allowed) and delivers without re-encoding. A file already at the destination with the same size counts as an earlier finished copy; anything else still refuses to overwrite.
+  - Mounting tries NetFS without UI first (Keychain password). The sign-in window is a second try only after a user action: Settings → Connect, Confirm (the library check before the rip) and Retry Copy. Background reconnects never show it.
+  - A disc that vanishes while ripping fails the job with "the drive disconnected", not "Cancelled". When the same disc comes back (same label, same titles with the same lengths and sizes; the BSD name changes), its row offers "Rip Again" with the film and title confirmed before.
+  - Labels with no run of two letters among digits ("57032D1D2D3D4"), long digit strings and authoring defaults ("DVD_VIDEO", "DVD_VOLUME") give no automatic search; the title window opens with an empty, focused search box.
+  - Failed ejects, failed TMDB lookups and missing subtitles show as warnings in the job row; before, they were only in the notes, which the menu never showed.

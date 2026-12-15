@@ -134,7 +134,16 @@ struct SettingsTests {
     @Test func planningPreferencesClampQuality() {
         var s = Settings()
         s.encoding.hevcQuality = 500
+        s.encoding.hevcQualitySD = 0
         #expect(s.planningPreferences.hevcQuality == 100)
+        #expect(s.planningPreferences.hevcQualitySD == 1)
+    }
+
+    @Test func olderSettingsGetTheDVDQuality() throws {
+        let json = #"{"encoding":{"hevcQuality":65,"videoMode":"hevc"}}"#
+        let s = try JSONDecoder().decode(Settings.self, from: Data(json.utf8))
+        #expect(s.encoding.hevcQuality == 65)
+        #expect(s.encoding.hevcQualitySD == 53)
     }
 
     @Test func inMemorySecretStore() throws {
