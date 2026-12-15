@@ -11,7 +11,7 @@ build:
 test:
 	swift test $(TEST_FLAGS)
 
-# Disc to Plex.app in build/ (ad hoc signed unless CODESIGN_IDENTITY is set).
+# Disc to Plex.app in build/ (signed with the local certificate if present, else ad hoc; see scripts/make-app.sh).
 app:
 	scripts/make-app.sh
 
