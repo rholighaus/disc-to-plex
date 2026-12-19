@@ -64,6 +64,7 @@ struct GeneralSettings: View {
             }
         }
         .formStyle(.grouped)
+        .textFieldStyle(.roundedBorder)
     }
 }
 
@@ -135,6 +136,7 @@ struct EncodingSettings: View {
             }
         }
         .formStyle(.grouped)
+        .textFieldStyle(.roundedBorder)
     }
 }
 
@@ -156,6 +158,7 @@ struct SubtitleSettings: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
         .formStyle(.grouped)
+        .textFieldStyle(.roundedBorder)
     }
 }
 
@@ -167,21 +170,21 @@ struct AccountSettings: View {
     @State private var saved = false
     @State private var error: String?
 
-    private let fields: [(SecretKey, String, Bool)] = [
-        (.tmdbCredential, "TMDB API key or read token", true),
-        (.openSubtitlesAPIKey, "OpenSubtitles API key", true),
-        (.openSubtitlesUsername, "OpenSubtitles username", false),
-        (.openSubtitlesPassword, "OpenSubtitles password", true),
+    private let fields: [(SecretKey, String, String, Bool)] = [
+        (.tmdbCredential, "TMDB API key or read token", "Paste your key", true),
+        (.openSubtitlesAPIKey, "OpenSubtitles API key", "Paste your key", true),
+        (.openSubtitlesUsername, "OpenSubtitles username", "Username", false),
+        (.openSubtitlesPassword, "OpenSubtitles password", "Password", true),
     ]
 
     var body: some View {
         Form {
             Section {
-                ForEach(fields, id: \.0) { key, label, secure in
+                ForEach(fields, id: \.0) { key, label, placeholder, secure in
                     if secure {
-                        SecureField(label, text: binding(key))
+                        SecureField(label, text: binding(key), prompt: Text(placeholder))
                     } else {
-                        TextField(label, text: binding(key))
+                        TextField(label, text: binding(key), prompt: Text(placeholder))
                     }
                 }
             } footer: {
@@ -196,6 +199,7 @@ struct AccountSettings: View {
             }
         }
         .formStyle(.grouped)
+        .textFieldStyle(.roundedBorder)
         .onAppear(perform: load)
     }
 
@@ -204,12 +208,12 @@ struct AccountSettings: View {
     }
 
     private func load() {
-        for (key, _, _) in fields { values[key] = (try? secrets.get(key)).flatMap { $0 } ?? "" }
+        for (key, _, _, _) in fields { values[key] = (try? secrets.get(key)).flatMap { $0 } ?? "" }
     }
 
     private func save() {
         do {
-            for (key, _, _) in fields {
+            for (key, _, _, _) in fields {
                 let value = values[key]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 try secrets.set(value.isEmpty ? nil : value, for: key)
             }
@@ -330,6 +334,7 @@ struct PlexSettings: View {
             }
         }
         .formStyle(.grouped)
+        .textFieldStyle(.roundedBorder)
         .task {
             webhook = ((try? model.secrets.get(.homeAssistantWebhookURL)) ?? nil) ?? ""
             await account.refresh()
