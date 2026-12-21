@@ -145,7 +145,7 @@ struct JobRow: View {
             if let earlier = job.earlierAttempt { return "Same disc as before: rip \(earlier.displayName) again?" }
             return "Waiting for you to confirm the title"
         case .needsTitlePick: return "Several titles fit: pick one"
-        case .waitingToRip: return "Waiting for the drive"
+        case .waitingToRip: return job.waitingForSpace ?? "Waiting for the drive"
         case .waitingToProcess: return "Ripped; waiting to encode"
         case .waitingForLibrary(let reason): return reason
         case .done: return job.notes.last ?? (job.isDryRun ? "Dry run finished" : "Done")

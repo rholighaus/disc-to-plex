@@ -150,3 +150,8 @@ Tested with the owner's own Plex server and SMB share (details kept out of this 
   - A disc that vanishes while ripping fails the job with "the drive disconnected", not "Cancelled". When the same disc comes back (same label, same titles with the same lengths and sizes; the BSD name changes), its row offers "Rip Again" with the film and title confirmed before.
   - Labels with no run of two letters among digits ("57032D1D2D3D4"), long digit strings and authoring defaults ("DVD_VIDEO", "DVD_VOLUME") give no automatic search; the title window opens with an empty, focused search box.
   - Failed ejects, failed TMDB lookups and missing subtitles show as warnings in the job row; before, they were only in the notes, which the menu never showed.
+
+## 2026-12-21: disk space and sleep
+
+- **Free space is checked before each rip**, on the disk with the working folder. Needed: twice the title's size as MakeMKV reports it (rip plus encode; the encode counts as large as the rip, true for a remux and an upper bound for HEVC), plus the encodes still to come for films already ripped, plus 2 GB. If other films will still free space the disc waits; otherwise the job fails before ripping and the same disc put back in offers "Rip Again". A dry run only warns. An unknown title size or free space doesn't block.
+- **Keep awake** (Settings → General, on by default) holds a `PreventUserIdleSystemSleep` assertion through `ProcessInfo.beginActivity(.idleSystemSleepDisabled)` while a disc is read, ripped, encoded or copied (checked with `pmset -g assertions`). It is released while the app only waits for the user or the library. The display may turn off, and closing a laptop's lid still sleeps the Mac.

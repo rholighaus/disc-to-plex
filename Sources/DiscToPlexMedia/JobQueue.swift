@@ -105,11 +105,13 @@ public final class Job: Identifiable {
     public internal(set) var report: PipelineReport?
     /// The encoded film while it waits for the library (`.waitingForLibrary`).
     public internal(set) var prepared: PreparedFilm?
-    /// The drive disconnected during this job's rip; a reinserted copy of the disc can
-    /// pick up the confirmed film from here.
-    public internal(set) var lostDrive = false
-    /// This disc was being ripped when the drive disconnected: that job, for "Rip Again".
+    /// The drive disconnected during this job's rip, or the disk was too full to start it;
+    /// the same disc put back in can pick up the confirmed film from here.
+    public internal(set) var canResume = false
+    /// The unfinished job for this same disc (`canResume`), for "Rip Again".
     public internal(set) var earlierAttempt: Job?
+    /// Why this job isn't ripping yet, while films ahead of it still use the disk.
+    public internal(set) var waitingForSpace: String?
     public internal(set) var notes: [String] = []
     /// What the user should see in the menu (a failed eject, missing subtitles), unlike
     /// `notes`, which also log every routine step.
@@ -139,16 +141,30 @@ public final class JobQueue {
     @ObservationIgnored public var onChange: ((Job) -> Void)?
 
     @ObservationIgnored private let makeServices: @MainActor () -> JobServices
+    @ObservationIgnored private let freeSpace: @MainActor (URL) -> Int64?
     @ObservationIgnored private var ripTask: Task<Void, Never>?
     @ObservationIgnored private var processTask: Task<Void, Never>?
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored let currentYear = Calendar.current.component(.year, from: Date())
 
-    public init(makeServices: @escaping @MainActor () -> JobServices) {
+    /// `freeSpace` is replaced in tests.
+    public init(freeSpace: @escaping @MainActor (URL) -> Int64? = { FreeSpace.available(at: $0) },
+                makeServices: @escaping @MainActor () -> JobServices) {
+        self.freeSpace = freeSpace
         self.makeServices = makeServices
     }
 
     public var isBusy: Bool { jobs.contains { !$0.state.isFinished } }
+
+    /// Something is running, as opposed to waiting for the user, the library or disk space.
+    public var isWorking: Bool {
+        jobs.contains {
+            switch $0.state {
+            case .reading, .ripping, .waitingToProcess, .processing: return true
+            default: return false
+            }
+        }
+    }
 
     // MARK: Entry points
 
@@ -212,6 +228,7 @@ public final class JobQueue {
                 guard job.state == .processing else { return }
                 failOrWait(job, error)
             }
+            pump()   // a disc may be waiting for the space this film used
         }
     }
 
@@ -221,7 +238,7 @@ public final class JobQueue {
         guard job.state == .ripping else { cancel(job); return }
         let percent = job.progress.map { " at \(Int($0 * 100))%" } ?? ""
         tasks[job.id]?.cancel()
-        job.lostDrive = true
+        job.canResume = true
         job.progress = nil
         set(job, .failed("The drive disconnected during the rip\(percent). Check the cable or port, then put the disc back in."))
         pump()
@@ -276,7 +293,7 @@ public final class JobQueue {
             }
             guard job.state == .reading else { return }
             job.earlierAttempt = jobs.last { earlier in
-                earlier.lostDrive && earlier.movie != nil && earlier.title != nil
+                earlier.canResume && earlier.movie != nil && earlier.title != nil
                     && earlier.discInfo.map { $0.isSameDisc(as: info) } == true
             }
             set(job, .needsConfirmation)
@@ -287,7 +304,11 @@ public final class JobQueue {
     }
 
     private func pump() {
-        if ripTask == nil, let next = jobs.first(where: { $0.state == .waitingToRip }) {
+        while ripTask == nil, let next = jobs.first(where: { $0.state == .waitingToRip }) {
+            guard hasSpace(for: next) else {
+                if next.state == .waitingToRip { break }   // waits for the films ahead of it
+                continue                                   // failed: on to the next disc
+            }
             set(next, .ripping)
             ripTask = Task {
                 await self.rip(next)
@@ -303,6 +324,30 @@ public final class JobQueue {
                 self.pump()
             }
         }
+    }
+
+    /// Checks the working folder's disk before a rip. Too full: the job waits while other
+    /// films will still free space, and fails otherwise. A dry run only warns.
+    private func hasSpace(for job: Job) -> Bool {
+        job.waitingForSpace = nil
+        let others = jobs.filter { $0 !== job && !$0.isDryRun }
+        let unencoded = others.filter { $0.state == .waitingToProcess || $0.state == .processing }
+        guard let needed = SpaceCheck.bytesNeeded(titleBytes: job.title?.sizeBytes ?? 0,
+                                                  unencodedRips: unencoded.map { $0.title?.sizeBytes ?? 0 }),
+              let free = freeSpace(job.services.config.workingFolder), free < needed else { return true }
+        let amounts = "about \(needed.formatted(.byteCount(style: .file))) needed, \(free.formatted(.byteCount(style: .file))) free"
+        if job.isDryRun {
+            job.warnings.append("Not enough disk space for a real run: \(amounts).")
+            return true
+        }
+        let waitsForLibrary = others.contains { if case .waitingForLibrary = $0.state { true } else { false } }
+        if !unencoded.isEmpty || waitsForLibrary {
+            job.waitingForSpace = "Waiting for disk space until earlier films are in the library (\(amounts))"
+        } else {
+            job.canResume = true
+            set(job, .failed("Not enough disk space for this disc: \(amounts). Free some space, then put the disc back in."))
+        }
+        return false
     }
 
     private func rip(_ job: Job) async {

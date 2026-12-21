@@ -99,7 +99,7 @@ If you built the app with the signing certificate from step 4, these answers sur
 
 Insert a disc. A **Confirm Title** window opens with the suggested film, its poster and year. Press Return to accept, double-click another match, or type a different title to search. That is the only step that needs you; the menu shows progress, and a notification says when the film is in Plex.
 
-While one disc encodes you can insert the next. If the library share is unreachable when a film is ready, the encoded film is kept and the menu offers **Retry Copy**. If the drive disconnects during a rip, put the same disc back and choose **Rip Again**.
+While one disc encodes you can insert the next. Before each rip the app checks that the disk has room for it; if earlier films still need the space, the disc waits its turn. The Mac stays awake while the app is working (you can turn that off under **General**), but closing a laptop's lid still puts it to sleep. If the library share is unreachable when a film is ready, the encoded film is kept and the menu offers **Retry Copy**. If the drive disconnects during a rip, put the same disc back and choose **Rip Again**.
 
 ## Updating
 

@@ -45,6 +45,11 @@ struct GeneralSettings: View {
                 case .failure(let error): Text(error.description).font(.caption).foregroundStyle(error.isProblem ? .orange : .secondary)
                 }
             }
+            Section("While working") {
+                Toggle("Keep the Mac awake until films are done", isOn: $model.settings.behaviour.keepAwake)
+                Text("The display can still turn off. Closing a laptop's lid still puts it to sleep.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("When a disc is done") {
                 Toggle("Eject the disc once it is ripped", isOn: $model.settings.behaviour.ejectWhenDone)
             }

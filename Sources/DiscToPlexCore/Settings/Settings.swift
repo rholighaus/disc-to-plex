@@ -78,6 +78,8 @@ public struct Settings: Codable, Sendable, Equatable {
     public struct Behaviour: Codable, Sendable, Equatable {
         public var ejectWhenDone = true
         public var keepTempFiles = false
+        /// No idle sleep while a disc is read, ripped, encoded or copied.
+        public var keepAwake = true
         /// On by default: nothing is written, moved, uploaded or deleted until the user turns it off.
         public var dryRun = true
         /// Where rips and encodes are staged; empty = ~/Movies/Disc to Plex.
@@ -241,6 +243,7 @@ extension Settings.Behaviour {
         let c = try decoder.container(keyedBy: CodingKeys.self), d = Self()
         self.init()
         ejectWhenDone = c.value(.ejectWhenDone, or: d.ejectWhenDone)
+        keepAwake = c.value(.keepAwake, or: d.keepAwake)
         keepTempFiles = c.value(.keepTempFiles, or: d.keepTempFiles)
         dryRun = c.value(.dryRun, or: d.dryRun)
         workingFolder = c.value(.workingFolder, or: d.workingFolder)

@@ -22,6 +22,7 @@ final class AppModel {
     @ObservationIgnored private var watcher: DiscWatcher?
     /// nil in snapshot mode, which must not post real notifications.
     @ObservationIgnored private var notifier: Notifier?
+    @ObservationIgnored private let sleepBlocker = SleepBlocker()
 
     /// `services` and `live: false` are for the snapshot mode (no disc watching, no notifications).
     init(store: SettingsStore = SettingsStore(), secrets: SecretStore = KeychainSecretStore(),
@@ -52,6 +53,16 @@ final class AppModel {
         }
         watcher?.start()
         notifier?.requestPermission()
+        updateSleepBlocker()
+    }
+
+    /// Follows the setting and the queue: runs again whenever either changes.
+    private func updateSleepBlocker() {
+        sleepBlocker.isActive = withObservationTracking {
+            settings.behaviour.keepAwake && queue.isWorking
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.updateSleepBlocker() }
+        }
     }
 
     // MARK: Status
