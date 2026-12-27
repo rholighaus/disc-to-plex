@@ -88,6 +88,7 @@ public struct SubtitleOCR: Sendable {
         let selected = forcedOnly ? captions.filter(\.isForced) : captions
         var cues: [SubtitleCue] = []
         for (n, caption) in selected.enumerated() {
+            try Task.checkCancellation()
             let text = OCRCleanup.clean(try recognizer.recognize(caption.bitmap))
             if !text.isEmpty { cues.append(SubtitleCue(start: caption.start, end: caption.end, text: text)) }
             progress?(Double(n + 1) / Double(max(selected.count, 1)))

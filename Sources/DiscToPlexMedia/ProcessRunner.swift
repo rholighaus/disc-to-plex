@@ -30,7 +30,8 @@ public enum ProcessError: Error, Equatable, CustomStringConvertible {
 
 public protocol ProcessRunning: Sendable {
     /// Runs a tool to completion. `onStdoutLine` receives each stdout line as it arrives.
-    /// Cancelling the calling task terminates the process.
+    /// Cancelling the calling task terminates the process; `run` returns (throwing
+    /// `CancellationError`) only once it has really ended.
     func run(_ executable: URL, arguments: [String], onStdoutLine: (@Sendable (String) -> Void)?) async throws -> ProcessResult
 }
 
@@ -68,7 +69,7 @@ public struct SystemProcessRunner: ProcessRunning {
         outPipe.fileHandleForReading.readabilityHandler = { out.consume($0.availableData) }
         errPipe.fileHandleForReading.readabilityHandler = { err.consume($0.availableData) }
 
-        return try await withTaskCancellationHandler {
+        let result = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<ProcessResult, Error>) in
                 process.terminationHandler = { p in
                     outPipe.fileHandleForReading.readabilityHandler = nil
@@ -81,13 +82,26 @@ public struct SystemProcessRunner: ProcessRunning {
                 }
                 do {
                     try process.run()
+                    // Cancelled before the launch: the handler below found nothing to stop.
+                    if Task.isCancelled { Self.stop(process) }
                 } catch {
                     process.terminationHandler = nil
                     cont.resume(throwing: ProcessError.launchFailed("\(executable.path): \(error.localizedDescription)"))
                 }
             }
         } onCancel: {
-            if process.isRunning { process.terminate() }
+            Self.stop(process)
+        }
+        try Task.checkCancellation()
+        return result
+    }
+
+    /// Asks the tool to end, then insists: makemkvcon can hang on a drive that has gone.
+    private static func stop(_ process: Process) {
+        guard process.isRunning else { return }
+        process.terminate()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 5) {
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
         }
     }
 }

@@ -43,6 +43,7 @@ done
 cp -R "$WORK/feed-good" "$WORK/feed-swapped"
 cp "$WORK/feed-forged/Disc-to-Plex-0.0.2.zip" "$WORK/feed-swapped/"
 
+update_error() { defaults read "$ID" UpdateTestError 2>/dev/null || true; }
 installed() { /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$RUN/Contents/Info.plist" 2>/dev/null || true; }
 launch() { # feed
   defaults delete "$ID" >/dev/null 2>&1 || true
@@ -50,6 +51,7 @@ launch() { # feed
   python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$WORK/feed-$1" > "$WORK/server-$1.log" 2>&1 & SERVER=$!
   sleep 1
   open -n "$RUN"
+  LAUNCHED=$SECONDS
 }
 finish() { stop_app; kill "$SERVER" 2>/dev/null || true; wait "$SERVER" 2>/dev/null || true; SERVER=""; rm -rf "$RUN"; }
 
@@ -63,6 +65,7 @@ for _ in $(seq 60); do [[ "$(installed)" == 2 ]] && pgrep -f "$RUN/Contents/MacO
 sleep 2
 [[ "$(installed)" == 2 ]] || { echo "FAILED: still version $(installed)"; cat "$WORK/server-good.log"; exit 1; }
 codesign --verify --strict --deep "$RUN"
+[[ -z "$(update_error)" ]] || { echo "FAILED: $(update_error)"; exit 1; }
 pgrep -f "$RUN/Contents/MacOS/DiscToPlex" >/dev/null || { echo "FAILED: updated but not restarted"; exit 1; }
 echo "ok: 0.0.1 replaced itself with 0.0.2, the signature is valid, and it restarted"
 finish
@@ -71,9 +74,12 @@ refused() { # feed, what the app must have fetched
   launch "$1"
   for _ in $(seq 40); do grep -q "$2" "$WORK/server-$1.log" && break; sleep 0.5; done
   grep -q "$2" "$WORK/server-$1.log" || { echo "FAILED: the app never fetched $2, so this proves nothing"; cat "$WORK/server-$1.log"; exit 1; }
-  sleep 8
+  # The app holds every install back for its first 12 seconds, so look well after that,
+  # and want Sparkle's own refusal too: "not installed yet" is no proof.
+  while (( SECONDS - LAUNCHED < 20 )); do sleep 0.5; done
   [[ "$(installed)" == 1 ]] || { echo "FAILED: a bad update was installed"; exit 1; }
-  echo "ok: refused, still 0.0.1"
+  [[ -n "$(update_error)" ]] || { echo "FAILED: not installed, but Sparkle reported no refusal"; exit 1; }
+  echo "ok: refused, still 0.0.1 ($(update_error))"
   finish
 }
 echo "==> Update list and app signed with another key"

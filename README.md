@@ -26,15 +26,19 @@ Ripping copy-protected discs may not be legal where you live. This app only driv
 
 ## Install
 
-### 1. Install the developer tools
+### 1. Install Xcode
 
-Open Terminal and run:
+Install [Xcode](https://apps.apple.com/app/xcode/id497799835) from the App Store (free, several GB) and open it once, so it can finish installing. The smaller Command Line Tools are not enough: they lack a part of SwiftUI the app needs. Then check in Terminal that Swift is version 6 or later:
 
 ```bash
-xcode-select --install
+swift --version
 ```
 
-Either the Command Line Tools this installs or a full Xcode works; you need Swift 6 or later (`swift --version`).
+If that fails or mentions the Command Line Tools, point it at Xcode:
+
+```bash
+sudo xcode-select -s /Applications/Xcode.app
+```
 
 ### 2. Get the source
 

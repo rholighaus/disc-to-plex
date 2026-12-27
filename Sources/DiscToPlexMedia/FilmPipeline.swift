@@ -161,8 +161,26 @@ public struct FilmPipeline: Sendable {
         onEvent(.planned(plan.notes))
 
         // 4. Encode into the working folder.
+        // Its own folder per try: ffmpeg never overwrites, so a leftover would block the film.
+        let jobFolder = config.workingFolder.appending(path: "job-\(movie.id)-\(UUID().uuidString.prefix(8))")
+        do {
+            return try await prepareAndDeliver(job, config: config, media: media, plan: plan, scanType: scanType, notes: notes,
+                                               jobFolder: jobFolder, onEvent: onEvent)
+        } catch PipelineError.libraryUnavailable(let prepared, let reason) {
+            throw PipelineError.libraryUnavailable(prepared, reason: reason)      // the encode waits for "Retry Copy"
+        } catch {
+            if !settings.behaviour.keepTempFiles { try? await performer.perform(.remove(jobFolder)) }
+            throw error
+        }
+    }
+
+    private func prepareAndDeliver(_ job: FilmJob, config: PipelineConfig, media: MediaInfo, plan: MediaPlan, scanType: ScanType?,
+                                   notes: [String], jobFolder: URL,
+                                   onEvent: @escaping @Sendable (PipelineEvent) -> Void) async throws -> PipelineReport {
+        let settings = config.settings
+        let movie = job.movie
+        var notes = notes
         let base = PlexNaming.baseName(title: movie.title, year: movie.year, tmdbID: movie.id)
-        let jobFolder = config.workingFolder.appending(path: "job-\(movie.id)")
         let encoded = jobFolder.appending(path: "\(base).mkv")
         try await performer.perform(.createDirectory(jobFolder))
         let titleTag = movie.year.map { "\(movie.title) (\($0))" } ?? movie.title
@@ -185,6 +203,7 @@ public struct FilmPipeline: Sendable {
             var reasons: [String] = []
             var failed = false
             for source in target.sources where produced[source.produces] == nil {
+                try Task.checkCancellation()
                 let file = jobFolder.appending(path: "\(base).\(source.language.alpha2 ?? source.language.code)\(suffix(source.produces)).srt")
                 do {
                     if try await produce(source, into: file, context: context, extracted: &extracted, notes: &notes) {
@@ -193,6 +212,7 @@ public struct FilmPipeline: Sendable {
                     }
                     reasons.append(describe(source) + ": nothing usable")
                 } catch {
+                    try Task.checkCancellation()
                     reasons.append(describe(source) + ": \(error)")
                     failed = true
                 }
@@ -213,6 +233,7 @@ public struct FilmPipeline: Sendable {
                                     missingSubtitles: missing, plan: plan, scanType: scanType, notes: notes, settings: settings)
 
         // 6. Find the library again: the share may have gone during the encode.
+        try Task.checkCancellation()
         let root: URL
         if let reconnect = config.reconnect {
             do { root = try await reconnect() }
@@ -220,11 +241,13 @@ public struct FilmPipeline: Sendable {
         } else {
             root = config.destinationRoot
         }
+        try Task.checkCancellation()
         return try await deliver(prepared, to: root, onEvent: onEvent)
     }
 
     /// Copies a prepared film into the library and cleans up. Safe to call again after an
     /// interrupted copy: files already copied in full are kept, nothing is overwritten.
+    /// Cancelling stops it until the film itself is in place; after that it finishes.
     public func deliver(_ prepared: PreparedFilm, to root: URL,
                         onEvent: @escaping @Sendable (PipelineEvent) -> Void = { _ in }) async throws -> PipelineReport {
         let movie = prepared.movie
@@ -239,11 +262,18 @@ public struct FilmPipeline: Sendable {
             }
             try await performer.perform(.createDirectory(videoPath.deletingLastPathComponent()))
             try await copyUnlessDone(prepared.encoded, to: videoPath)
-            for (kind, file) in prepared.subtitles.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
-                let dest = root.appending(path: naming.subtitlePath(title: movie.title, year: movie.year, tmdbID: movie.id, language: .english, kind: kind))
-                try await copyUnlessDone(file, to: dest)
-                subtitlePaths[kind] = dest
-            }
+            // Unstructured, so a cancel now doesn't leave the film without its subtitles.
+            subtitlePaths = try await Task {
+                var paths: [SubtitleKind: URL] = [:]
+                for (kind, file) in prepared.subtitles.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+                    let dest = root.appending(path: naming.subtitlePath(title: movie.title, year: movie.year, tmdbID: movie.id, language: .english, kind: kind))
+                    try await copyUnlessDone(file, to: dest)
+                    paths[kind] = dest
+                }
+                return paths
+            }.value
+        } catch let error as CancellationError {
+            throw error
         } catch let error as ActionError {
             throw error                     // e.g. a different file already there: not a connection problem
         } catch {
@@ -321,9 +351,10 @@ public struct FilmPipeline: Sendable {
                 return true
             }
             let ocr = self.ocr
-            let srt = try await Task.detached(priority: .utility) {
+            let reading = Task.detached(priority: .utility) {
                 try ocr.srt(fromMatroska: try Data(contentsOf: track), forcedOnly: forcedOnly)
-            }.value
+            }
+            let srt = try await withTaskCancellationHandler { try await reading.value } onCancel: { reading.cancel() }
             guard !srt.isEmpty else { return false }
             try await performer.perform(.writeFile(file, contents: Data(srt.utf8)))
             notes.append("Subtitles: OCR of stream \(index) gave \(SRTParser.parse(srt).count) cues.")

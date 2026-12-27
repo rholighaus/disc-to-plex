@@ -163,3 +163,190 @@ struct JobQueueRecoveryTests {
         #expect(next.earlierAttempt == nil)
     }
 }
+
+/// A rip and an encode that notice being cancelled, like the real tools, and leave files behind.
+final class SlowWork: DiscReading, FilmProcessing, @unchecked Sendable {
+    let lock = NSLock()
+    private var _rips = 0, _stoppedRips = 0, _stoppedEncodes = 0, _encodes = 0
+    var ripTime: Duration, encodeTime: Duration
+    /// How long a stopped tool still needs to end.
+    var stopTime: Duration
+    var rips: Int { lock.withLock { _rips } }
+    var stoppedRips: Int { lock.withLock { _stoppedRips } }
+    var encodes: Int { lock.withLock { _encodes } }
+    var stoppedEncodes: Int { lock.withLock { _stoppedEncodes } }
+    init(rip: Duration = .milliseconds(10), encode: Duration = .milliseconds(10), stop: Duration = .milliseconds(300)) {
+        ripTime = rip; encodeTime = encode; stopTime = stop
+    }
+    private func work(_ time: Duration, stopped: @Sendable () -> Void) async throws {
+        do { try await Task.sleep(for: time) } catch {
+            await Task.detached { [stopTime] in try? await Task.sleep(for: stopTime) }.value
+            stopped()
+            throw error
+        }
+    }
+    func info(_ source: MakeMKVArguments.Source, onProgress: (@Sendable (RipProgress) -> Void)?) async throws -> DiscInfo {
+        try await FakeReader().info(source, onProgress: onProgress)
+    }
+    func rip(_ source: MakeMKVArguments.Source, title: Int, into folder: URL, onProgress: (@Sendable (RipProgress) -> Void)?) async throws -> URL {
+        lock.withLock { _rips += 1 }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appending(path: "title.mkv")
+        try Data([1]).write(to: file)
+        try await work(ripTime) { self.lock.withLock { self._stoppedRips += 1 } }
+        return file
+    }
+    func run(_ job: FilmJob, config: PipelineConfig, onEvent: @escaping @Sendable (PipelineEvent) -> Void) async throws -> PipelineReport {
+        lock.withLock { _encodes += 1 }
+        try await work(encodeTime) { self.lock.withLock { self._stoppedEncodes += 1 } }
+        throw PipelineError.probeFailed("test")
+    }
+    func deliver(_ prepared: PreparedFilm, to root: URL, onEvent: @escaping @Sendable (PipelineEvent) -> Void) async throws -> PipelineReport {
+        throw CancellationError()
+    }
+}
+
+@Suite("Stopping work", .serialized) @MainActor
+struct StoppingWorkTests {
+    let film = TMDBMovie(id: 7, title: "Film", releaseDate: "2001-01-01", runtime: 100)
+    func disc(_ n: Int) -> DetectedDisc {
+        DetectedDisc(bsdName: "disktest\(n)", volumeLabel: "SAMPLE_FILM", kind: .bluray, source: .device("/dev/rdisktest\(n)"))
+    }
+    func queue(_ root: URL, _ reader: DiscReading, _ processor: FilmProcessing) -> JobQueue {
+        let config = PipelineConfig(settings: testSettings(), destinationRoot: root.appending(path: "lib"), workingFolder: root.appending(path: "work"))
+        return JobQueue { JobServices(reader: reader, processor: processor, lookup: nil,
+                                      performer: LivePerformer(removableRoots: [config.workingFolder]), config: config) }
+    }
+    func leftovers(_ root: URL) -> [String] { (try? FileManager.default.contentsOfDirectory(atPath: root.appending(path: "work").path)) ?? [] }
+
+    @Test(arguments: [true, false]) func endingARipStopsItAndFreesTheDrive(lostDrive: Bool) async throws {
+        let root = try makeTempDir("stop-rip"), work = SlowWork(rip: .seconds(60))
+        let q = queue(root, work, work)
+        let first = q.add(disc(4)), second = q.add(disc(5))
+        try await waitUntil { first.state == .needsConfirmation && second.state == .needsConfirmation }
+        q.confirm(first, movie: film)
+        try await waitUntil { work.rips == 1 }
+        q.confirm(second, movie: TMDBMovie(id: 8, title: "Other", runtime: 100))
+        if lostDrive { q.driveLost(first) } else { q.cancel(first) }
+        #expect(first.state.isFinished)
+        #expect(second.state == .waitingToRip)          // one rip at a time, until the first has really ended
+        #expect(work.stoppedRips == 0)
+        try await waitUntil { work.rips == 2 }
+        #expect(work.stoppedRips == 1)
+        #expect(leftovers(root).count == 1)             // only the second disc's rip
+        q.cancel(second)
+        try await waitUntil { !q.isBusy }
+        #expect(leftovers(root).isEmpty)
+        #expect(q.holdsUpdates == lostDrive)            // "Rip Again" would be lost by a restart
+        q.removeFinished()
+        #expect(!q.holdsUpdates)
+    }
+
+    @Test func cancellingAnEncodeStopsItAndStaysBusyUntilThen() async throws {
+        let root = try makeTempDir("stop-encode"), work = SlowWork(encode: .seconds(60))
+        let q = queue(root, work, work)
+        let job = q.add(disc(4))
+        try await waitUntil { job.state == .needsConfirmation }
+        q.confirm(job, movie: film)
+        try await waitUntil { work.encodes == 1 }
+        q.cancel(job)
+        #expect(job.state == .cancelled)
+        #expect(q.isBusy && q.isWorking && q.holdsUpdates)       // the tool is still ending
+        try await waitUntil { !q.isBusy }
+        #expect(work.stoppedEncodes == 1)
+        #expect(job.state == .cancelled)
+        #expect(leftovers(root).isEmpty)
+    }
+
+    @Test func aFailedEncodeLeavesNoRip() async throws {
+        let root = try makeTempDir("failed-encode"), work = SlowWork()
+        let q = queue(root, work, work)
+        let job = q.add(disc(4))
+        try await waitUntil { job.state == .needsConfirmation }
+        q.confirm(job, movie: film)
+        try await waitUntil { job.state.isFinished && !q.isBusy }
+        guard case .failed = job.state else { Issue.record("\(job.state)"); return }
+        #expect(leftovers(root).isEmpty)
+    }
+
+    @Test func givingUpOnTheCopyKeepsTheEncode() async throws {
+        let root = try makeTempDir("give-up")
+        let encodeFolder = root.appending(path: "work/job-7")
+        let q = queue(root, FakeReader(), UnreachableProcessor(folder: encodeFolder))
+        let job = q.add(disc(4))
+        try await waitUntil { job.state == .needsConfirmation }
+        q.confirm(job, movie: film)
+        try await waitUntil { if case .waitingForLibrary = job.state { true } else { false } }
+        try await waitUntil { q.jobs.count == 1 && !q.isWorking }
+        q.cancel(job)
+        try await waitUntil { leftovers(root) == ["job-7"] }
+        #expect(!q.isBusy)
+    }
+
+    /// The real pipeline and ffmpeg: a cancelled film must not reach the library.
+    @Test func cancelledFilmNeverReachesTheLibrary() async throws {
+        let root = try makeTempDir("stop-pipeline"), lib = root.appending(path: "lib"), work = root.appending(path: "work")
+        try FileManager.default.createDirectory(at: lib, withIntermediateDirectories: true)
+        let sample = root.appending(path: "sample.mkv")
+        let ffmpeg = try ToolLocator().locate(.ffmpeg)
+        _ = try await SystemProcessRunner().runChecked(ffmpeg, arguments: ["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=25:d=50",
+                                                                          "-c:v", "mpeg2video", "-q:v", "20", sample.path])
+        struct Copying: DiscReading {
+            let sample: URL
+            func info(_ s: MakeMKVArguments.Source, onProgress: (@Sendable (RipProgress) -> Void)?) async throws -> DiscInfo { try await FakeReader().info(s, onProgress: onProgress) }
+            func rip(_ s: MakeMKVArguments.Source, title: Int, into folder: URL, onProgress: (@Sendable (RipProgress) -> Void)?) async throws -> URL {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let file = folder.appending(path: "t.mkv")
+                try FileManager.default.copyItem(at: sample, to: file)
+                return file
+            }
+        }
+        let performer = LivePerformer(removableRoots: [work])
+        let q = queue(root, Copying(sample: sample), FilmPipeline(performer: performer, log: ActionLog()))
+        let job = q.add(disc(4))
+        try await waitUntil { job.state == .needsConfirmation }
+        q.confirm(job, movie: film)
+        try await waitUntil({ job.step == "Encoding" && (job.progress ?? 0) > 0 }, timeout: .seconds(30))
+        let clock = ContinuousClock.now
+        q.cancel(job)
+        try await waitUntil({ !q.isBusy }, timeout: .seconds(8))
+        #expect(ContinuousClock.now - clock < .seconds(7))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: lib.path).isEmpty)
+        #expect(leftovers(root).isEmpty)
+        #expect(job.state == .cancelled)
+    }
+
+    @Test func aToolThatIgnoresTheRequestIsKilled() async throws {
+        let task = Task {
+            try await SystemProcessRunner().run(URL(filePath: "/bin/sh"), arguments: ["-c", "trap '' TERM; while :; do /bin/sleep 0.2; done"])
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        let clock = ContinuousClock.now
+        task.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        #expect(ContinuousClock.now - clock < .seconds(8))
+    }
+
+    @Test func cancelledBeforeTheLaunchDoesNotRunOn() async throws {
+        let clock = ContinuousClock.now
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await SystemProcessRunner().run(URL(filePath: "/bin/sleep"), arguments: ["20"])
+        }
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        #expect(ContinuousClock.now - clock < .seconds(8))
+    }
+
+    @Test func aCancelledCopyLeavesNothingInTheLibrary() async throws {
+        let root = try makeTempDir("stop-copy"), work = root.appending(path: "work"), lib = root.appending(path: "lib")
+        let prepared = try sampleFilm(work.appending(path: "job-7"))
+        let pipeline = FilmPipeline(performer: LivePerformer(removableRoots: [work]), log: ActionLog())
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await pipeline.deliver(prepared, to: lib)
+        }
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        let files = (FileManager.default.enumerator(atPath: lib.path)?.allObjects as? [String] ?? []).filter { $0.contains(".mkv") || $0.contains(".srt") }
+        #expect(files.isEmpty)
+    }
+}

@@ -74,6 +74,11 @@ extension Updater: SPUUpdaterDelegate {
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
         installWhenIdle = nil
         waitsForQueue = false
+        // Lets the test tell a refused update from one that just hasn't installed yet.
+        if UpdateTest.isActive {
+            let e = error as NSError
+            UserDefaults.standard.set("\(e.domain) \(e.code): \(e.localizedDescription)", forKey: "UpdateTestError")
+        }
     }
 
     /// scripts/test-update.sh only: installs without a click, so a whole update can run unattended.

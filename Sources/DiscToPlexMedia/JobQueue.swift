@@ -102,6 +102,8 @@ public final class Job: Identifiable {
     public internal(set) var step = ""
     public internal(set) var progress: Double?
     public internal(set) var rippedFile: URL?
+    /// Where this job rips to; removed when the job ends, however it ends.
+    var ripFolder: URL?
     public internal(set) var report: PipelineReport?
     /// The encoded film while it waits for the library (`.waitingForLibrary`).
     public internal(set) var prepared: PreparedFilm?
@@ -142,6 +144,11 @@ public final class JobQueue {
 
     @ObservationIgnored private let makeServices: @MainActor () -> JobServices
     @ObservationIgnored private let freeSpace: @MainActor (URL) -> Int64?
+    /// Jobs whose work is really running. A cancelled job stays here until its tool has
+    /// ended and its files are gone, although its row already says "Cancelled".
+    private var ripping: Job?
+    private var processing: Job?
+    private var delivering: [UUID: Job] = [:]
     @ObservationIgnored private var ripTask: Task<Void, Never>?
     @ObservationIgnored private var processTask: Task<Void, Never>?
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
@@ -154,11 +161,16 @@ public final class JobQueue {
         self.makeServices = makeServices
     }
 
-    public var isBusy: Bool { jobs.contains { !$0.state.isFinished } }
+    public var isBusy: Bool { hasActiveWork || jobs.contains { !$0.state.isFinished } }
+
+    /// Quitting now would lose something: work in progress, or a film "Rip Again" still knows.
+    public var holdsUpdates: Bool { isBusy || jobs.contains { $0.canResume } }
+
+    private var hasActiveWork: Bool { ripping != nil || processing != nil || !delivering.isEmpty }
 
     /// Something is running, as opposed to waiting for the user, the library or disk space.
     public var isWorking: Bool {
-        jobs.contains {
+        hasActiveWork || jobs.contains {
             switch $0.state {
             case .reading, .ripping, .waitingToProcess, .processing: return true
             default: return false
@@ -213,22 +225,26 @@ public final class JobQueue {
         guard case .waitingForLibrary = job.state, let prepared = job.prepared else { return }
         set(job, .processing)
         job.step = "Connecting to the library"
+        delivering[job.id] = job
         tasks[job.id] = Task {
+            defer {
+                delivering[job.id] = nil
+                pump()   // a disc may be waiting for the space this film used
+            }
             let services = job.services
             do {
                 let root = try await services.destination.root(allowUI: true)
-                guard job.state == .processing else { return }
+                guard job.state == .processing else { await cleanUp(job, encode: prepared); return }
                 let report = try await services.processor.deliver(prepared, to: root, onEvent: { event in
                     Task { @MainActor in Self.apply(event, to: job) }
                 })
-                guard job.state == .processing else { return }
                 job.prepared = nil
+                guard job.state == .processing else { await copiedDespiteCancel(job, report); return }
                 await finish(job, report: report)
             } catch {
-                guard job.state == .processing else { return }
-                failOrWait(job, error)
+                if job.state == .processing { failOrWait(job, error) }
+                if job.state.isFinished { await cleanUp(job, encode: prepared) }
             }
-            pump()   // a disc may be waiting for the space this film used
         }
     }
 
@@ -237,7 +253,7 @@ public final class JobQueue {
     public func driveLost(_ job: Job) {
         guard job.state == .ripping else { cancel(job); return }
         let percent = job.progress.map { " at \(Int($0 * 100))%" } ?? ""
-        tasks[job.id]?.cancel()
+        if ripping === job { ripTask?.cancel() }
         job.canResume = true
         job.progress = nil
         set(job, .failed("The drive disconnected during the rip\(percent). Check the cable or port, then put the disc back in."))
@@ -262,7 +278,13 @@ public final class JobQueue {
     public func cancel(_ job: Job) {
         guard !job.state.isFinished else { return }
         tasks[job.id]?.cancel()
+        if ripping === job, job.state == .ripping { ripTask?.cancel() }
+        if processing === job { processTask?.cancel() }
         set(job, .cancelled)
+        // Running work cleans up when it has stopped; a job that only waited does it here.
+        if ripping !== job, processing !== job, delivering[job.id] == nil {
+            Task { await cleanUp(job); pump() }
+        }
         pump()
     }
 
@@ -310,17 +332,23 @@ public final class JobQueue {
                 continue                                   // failed: on to the next disc
             }
             set(next, .ripping)
+            ripping = next
             ripTask = Task {
                 await self.rip(next)
+                if next.state.isFinished, self.processing !== next { await self.cleanUp(next) }
                 self.ripTask = nil
+                self.ripping = nil
                 self.pump()
             }
         }
         if processTask == nil, let next = jobs.first(where: { $0.state == .waitingToProcess }) {
             set(next, .processing)
+            processing = next
             processTask = Task {
                 await self.process(next)
+                if next.state.isFinished { await self.cleanUp(next) }
                 self.processTask = nil
+                self.processing = nil
                 self.pump()
             }
         }
@@ -373,6 +401,7 @@ public final class JobQueue {
         job.step = "Ripping title \(title.index) (\(title.formattedDuration))"
         job.progress = 0
         let folder = job.services.config.workingFolder.appending(path: "rip-\(movie.id)-\(job.id.uuidString.prefix(8))")
+        job.ripFolder = folder
         do {
             let file = try await job.services.reader.rip(job.disc.source, title: title.index, into: folder, onProgress: progressSink(job))
             guard job.state == .ripping else { return }
@@ -397,13 +426,9 @@ public final class JobQueue {
         }
         job.step = "Connecting to the library"
         var config = services.config
-        do {
-            config.destinationRoot = try await services.destination.root()
-        } catch {
-            guard job.state == .processing else { return }
-            set(job, .failed("Library unavailable: \(error)"))
-            return
-        }
+        // Not reachable right now: encode anyway. It is looked up again before the copy, and
+        // the encode then waits for "Retry Copy" if need be.
+        if let root = try? await services.destination.root() { config.destinationRoot = root }
         guard job.state == .processing else { return }
         job.step = "Processing"
         // Silent: nobody may be at the Mac when a long encode ends.
@@ -414,12 +439,32 @@ public final class JobQueue {
             let report = try await services.processor.run(filmJob, config: config, onEvent: { event in
                 Task { @MainActor in Self.apply(event, to: job) }
             })
-            guard job.state == .processing else { return }
+            guard job.state == .processing else { await copiedDespiteCancel(job, report); return }
             await finish(job, report: report)
+        } catch PipelineError.libraryUnavailable(let prepared, _) where job.state != .processing {
+            await cleanUp(job, encode: prepared)       // cancelled just as the library went
         } catch {
             guard job.state == .processing else { return }
             failOrWait(job, error)
         }
+    }
+
+    /// The cancel came after the film was in place. The app never deletes from the library, so say so.
+    private func copiedDespiteCancel(_ job: Job, _ report: PipelineReport) async {
+        if !report.dryRun {
+            job.warnings.append("Cancelled too late: the film is already in the library (\(report.videoPath.path)).")
+        }
+        await cleanUp(job)
+    }
+
+    /// Removes what a job left in the working folder: its rip and, if given, its encode.
+    private func cleanUp(_ job: Job, encode: PreparedFilm? = nil) async {
+        guard !job.services.config.settings.behaviour.keepTempFiles else { return }
+        for folder in [job.ripFolder, encode?.jobFolder].compactMap({ $0 }) {
+            do { try await job.services.performer.perform(.remove(folder)) }
+            catch { job.warnings.append("Could not remove \(folder.path): \(error)") }
+        }
+        job.ripFolder = nil
     }
 
     /// After the copy: remove the rip, tell Plex, done.
@@ -430,9 +475,7 @@ public final class JobQueue {
         for (kind, reason) in report.missingSubtitles.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
             job.warnings.append("No \(kind.rawValue) subtitles: \(reason)")
         }
-        if let file = job.rippedFile, !services.config.settings.behaviour.keepTempFiles {
-            try? await services.performer.perform(.remove(file.deletingLastPathComponent()))
-        }
+        await cleanUp(job)
         if let library = services.library, let movie = job.movie {
             job.step = "Updating Plex"
             job.progress = nil

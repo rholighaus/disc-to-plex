@@ -40,7 +40,7 @@ final class AppModel {
         factory.make = services ?? { [unowned self] in self.makeServices() }
         queue.onChange = { [weak self] job in self?.jobChanged(job) }
 
-        updater = Updater(isBusy: { [weak self] in self?.queue.isBusy ?? false || UpdateTest.filmInProgress }, onFound: { [weak self] version in
+        updater = Updater(isBusy: { [weak self] in self?.queue.holdsUpdates ?? false || UpdateTest.filmInProgress }, onFound: { [weak self] version in
             self?.notifier?.post(title: "Update available", body: "Disc to Plex \(version) is ready to install from the menu.")
         })
 
@@ -83,7 +83,7 @@ final class AppModel {
 
     /// Lets a postponed update install once the last film is done.
     private func followQueueForUpdates() {
-        _ = withObservationTracking { queue.isBusy } onChange: { [weak self] in
+        _ = withObservationTracking { queue.holdsUpdates } onChange: { [weak self] in
             Task { @MainActor in self?.followQueueForUpdates() }
         }
         updater.queueChanged()

@@ -20,7 +20,7 @@ run: app
 
 # Dry run by default; publish with: make release PUBLISH=1
 release:
-	scripts/release.sh $(if $(PUBLISH),--publish)
+	scripts/release.sh $(if $(filter 1,$(PUBLISH)),--publish)
 
 test-update:
 	scripts/test-update.sh

@@ -119,9 +119,15 @@ public struct LivePerformer: ActionPerformer {
 
         case .copy(let from, let to):
             guard !fm.fileExists(atPath: to.path) else { throw ActionError.destinationExists(to) }
+            try Task.checkCancellation()
             let partial = to.appendingPathExtension("partial")
             if fm.fileExists(atPath: partial.path) { try fm.removeItem(at: partial) }   // our own leftover
             try fm.copyItem(at: from, to: partial)
+            // Copying a file can't be interrupted, but a cancelled one never gets its final name.
+            if Task.isCancelled {
+                try? fm.removeItem(at: partial)
+                throw CancellationError()
+            }
             try fm.moveItem(at: partial, to: to)
 
         case .move(let from, let to):

@@ -86,7 +86,7 @@ struct MenuView: View {
         HStack {
             Image(systemName: "arrow.down.circle.fill").foregroundStyle(.blue)
             if model.updater.waitsForQueue {
-                Text("The update installs when all films are done.").font(.caption)
+                Text("The update installs when all films are done or cleared.").font(.caption)
             } else if let version = model.updater.availableVersion {
                 Text("Version \(version) is available").font(.caption)
                 Spacer()

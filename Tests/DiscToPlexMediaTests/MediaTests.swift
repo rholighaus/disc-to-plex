@@ -92,9 +92,10 @@ struct ProcessRunnerTests {
     @Test func cancellationTerminates() async throws {
         let task = Task { try await SystemProcessRunner().run(URL(fileURLWithPath: "/bin/sleep"), arguments: ["30"]) }
         try await Task.sleep(for: .milliseconds(200))
+        let clock = ContinuousClock.now
         task.cancel()
-        let result = try await task.value
-        #expect(result.exitCode != 0)
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        #expect(ContinuousClock.now - clock < .seconds(5))
     }
 }
 

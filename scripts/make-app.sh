@@ -72,6 +72,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>SUVerifyUpdateBeforeExtraction</key><true/>
   <key>SURequireSignedFeed</key><true/>
   <key>SURequireFeedBundleIdentifier</key><true/>
+  <key>SUSignedFeedFailureExpirationInterval</key><integer>0</integer>
   $TEST_KEYS
   <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Ralf Holighaus. MIT License.</string>
 </dict>
@@ -82,6 +83,7 @@ if [[ -x "$FFMPEG_DIR/ffmpeg" && -x "$FFMPEG_DIR/ffprobe" ]]; then
   echo "==> Bundling ffmpeg from $FFMPEG_DIR"
   mkdir -p "$APP/Contents/Resources/bin"
   cp "$FFMPEG_DIR/ffmpeg" "$FFMPEG_DIR/ffprobe" "$APP/Contents/Resources/bin/"
+  cp "$ROOT/licenses/FFmpeg-LGPL-2.1.txt" "$APP/Contents/Resources/"
 else
   echo "warning: no ffmpeg in $FFMPEG_DIR; the app will look for Homebrew's (run scripts/build-ffmpeg.sh)" >&2
 fi
