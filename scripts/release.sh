@@ -71,7 +71,7 @@ for key in SUVerifyUpdateBeforeExtraction SURequireSignedFeed SURequireFeedBundl
 [[ -z "$(plist DiscToPlexUpdateTest)$(plist SUAutomaticallyUpdate)" ]] || bad "it is a test build"
 SIGNED_BY="$(codesign -dvv "$APP" 2>&1 | sed -n 's/^Authority=//p' | head -1)"
 [[ "$SIGNED_BY" == "$SIGNER" && ( "$SIGNER" == "$IDENTITY" || "$SIGNER" == "Developer ID Application:"* ) ]] || bad "signed by \"${SIGNED_BY:-nobody}\""
-for file in bin/ffmpeg bin/ffprobe FFmpeg-LGPL-2.1.txt Sparkle-LICENSE.txt THIRD_PARTY_NOTICES.md; do
+for file in AppIcon.icns bin/ffmpeg bin/ffprobe FFmpeg-LGPL-2.1.txt Sparkle-LICENSE.txt THIRD_PARTY_NOTICES.md; do
   [[ -s "$APP/Contents/Resources/$file" ]] || bad "$file is missing"
 done
 rm -rf "$DIST"

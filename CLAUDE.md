@@ -17,6 +17,7 @@ Read `docs/BRIEF.md` and `docs/DECISIONS.md` before proposing changes.
 - `Sources/LibraryTool` — `disc-to-plex-library`: moves a flat film library into a folder per film using Plex's matches (`plan` / `apply` / `undo`; dry run unless `--live`). Planning logic is `LibraryMigration` in Core.
 - `Tests/…` — swift-testing; fixtures in `Fixtures/`. Media integration tests need ffmpeg (Homebrew locally, `DISC_TO_PLEX_FFMPEG`/`_FFPROBE` override).
 - `scripts/build-ffmpeg.sh` — pinned LGPL arm64 ffmpeg build with feature checks.
+- `scripts/make-icon.swift` — draws the app icon into `Resources/AppIcon.icns` (run it by hand after changing it).
 - `scripts/make-app.sh` — assembles and signs `Disc to Plex.app` (no Xcode project).
 
 ## Commands
