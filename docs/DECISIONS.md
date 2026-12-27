@@ -167,6 +167,6 @@ Tested with the owner's own Plex server and SMB share (details kept out of this 
 - **Found by the pre-release review:**
   - Cancel and a lost drive now stop the running tool (SIGTERM, SIGKILL after 5 seconds). The job counts as busy until the tool has ended and its files are gone. A copy in progress runs to its end but never gets its final name; if the film was already in place, the job says so, since the app never deletes from the library.
   - Each try encodes in its own folder (`job-<tmdb id>-<random>`): ffmpeg runs with `-n`, so a leftover in a shared folder blocked every later try.
-  - Rips and encodes of failed and cancelled jobs are deleted unless "Keep temporary files" is on. An encode waiting for "Retry Copy" is kept, also after giving up on it. Leftovers of a crash or a quit are not cleaned up.
+  - Rips and encodes of failed and cancelled jobs are deleted unless "Keep temporary files" is on. An encode waiting for "Retry Copy" is kept: after a failed retry it waits again, and after giving up or cancelling a retry it stays in the working folder. Leftovers of a crash or a quit are not cleaned up.
   - An unreachable library when the encode starts no longer fails the job: it is needed only for the copy, which then waits for "Retry Copy".
 - **Building needs Xcode:** the Command Line Tools have no `SwiftUIMacros` plugin.

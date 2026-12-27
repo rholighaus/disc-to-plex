@@ -283,6 +283,87 @@ struct StoppingWorkTests {
         #expect(!q.isBusy)
     }
 
+    /// Reachable for the rip check, then as each test sets it.
+    final class SwitchableDestination: DestinationResolving, @unchecked Sendable {
+        let url: URL
+        let lock = NSLock()
+        private var _error: DestinationError?, _delay: Duration = .zero
+        init(_ url: URL) { self.url = url }
+        func set(error: DestinationError?, delay: Duration = .zero) { lock.withLock { _error = error; _delay = delay } }
+        func root() async throws -> URL {
+            let (error, delay) = lock.withLock { (_error, _delay) }
+            try await Task.sleep(for: delay)
+            if let error { throw error }
+            return url
+        }
+    }
+
+    func waitingForRetry(_ root: URL, _ destination: SwitchableDestination) async throws -> (JobQueue, Job, PreparedFilm) {
+        let config = PipelineConfig(settings: testSettings(), destinationRoot: root.appending(path: "lib"), workingFolder: root.appending(path: "work"))
+        let processor = UnreachableProcessor(folder: root.appending(path: "work/job-7"))
+        let q = JobQueue { JobServices(reader: FakeReader(), processor: processor, lookup: nil,
+                                       performer: LivePerformer(removableRoots: [config.workingFolder]), config: config, destination: destination) }
+        let job = q.add(disc(4))
+        try await waitUntil { job.state == .needsConfirmation }
+        q.confirm(job, movie: film)
+        try await waitUntil { if case .waitingForLibrary = job.state { !q.isWorking } else { false } }
+        return (q, job, try #require(job.prepared))
+    }
+
+    @Test func aFailedRetryKeepsTheEncodeAndWaitsAgain() async throws {
+        let root = try makeTempDir("retry-off"), destination = SwitchableDestination(root.appending(path: "lib"))
+        let (q, job, prepared) = try await waitingForRetry(root, destination)
+        destination.set(error: .mountFailed("server is off"))
+        q.retryDelivery(job)
+        try await waitUntil { !q.isWorking }
+        guard case .waitingForLibrary(let reason) = job.state else { Issue.record("\(job.state)"); return }
+        #expect(reason.contains("server is off"))
+        #expect(FileManager.default.fileExists(atPath: prepared.encoded.path))
+        destination.set(error: nil)
+        q.retryDelivery(job)
+        try await waitUntil { job.state == .done }
+    }
+
+    @Test func cancellingARetryKeepsTheEncode() async throws {
+        let root = try makeTempDir("retry-cancel"), destination = SwitchableDestination(root.appending(path: "lib"))
+        let (q, job, prepared) = try await waitingForRetry(root, destination)
+        destination.set(error: nil, delay: .seconds(30))
+        q.retryDelivery(job)
+        q.cancel(job)
+        try await waitUntil { !q.isBusy }
+        #expect(job.state == .cancelled)
+        #expect(FileManager.default.fileExists(atPath: prepared.encoded.path))
+        #expect(leftovers(root) == ["job-7"])           // the rip is gone
+    }
+
+    /// Free space here is what the test says, less until the first film's files are gone.
+    @Test(arguments: [true, false]) func aDiscWaitingForSpaceSurvivesACancel(encoding: Bool) async throws {
+        let root = try makeTempDir("space-cancel"), work = root.appending(path: "work")
+        let slow = SlowWork(encode: .seconds(60))
+        let processor: FilmProcessing = encoding ? slow : UnreachableProcessor(folder: work.appending(path: "job-7"))
+        let config = PipelineConfig(settings: testSettings(), destinationRoot: root.appending(path: "lib"), workingFolder: work)
+        let reader = FakeReader(titles: [DiscTitle(index: 0, durationSeconds: 6000, sizeBytes: 5_000_000_000)])
+        @MainActor final class Limit { var on = false }
+        let limit = Limit()
+        let q = JobQueue(freeSpace: { _ in
+            let rips = ((try? FileManager.default.contentsOfDirectory(atPath: work.path)) ?? []).filter { $0.hasPrefix("rip-") }
+            return limit.on && !rips.isEmpty ? 1 : 50_000_000_000
+        }) { JobServices(reader: reader, processor: processor, lookup: nil, performer: LivePerformer(removableRoots: [work]), config: config) }
+        let first = q.add(disc(4)), second = q.add(disc(5))
+        try await waitUntil { first.state == .needsConfirmation && second.state == .needsConfirmation }
+        q.confirm(first, movie: film)
+        if encoding { try await waitUntil { slow.encodes == 1 } }
+        else { try await waitUntil { if case .waitingForLibrary = first.state { !q.isWorking } else { false } } }
+        limit.on = true
+        q.confirm(second, movie: TMDBMovie(id: 8, title: "Other", runtime: 100))
+        #expect(second.waitingForSpace != nil)
+        q.cancel(first)
+        #expect(second.state == .waitingToRip)
+        try await waitUntil { second.rippedFile != nil }
+        q.cancel(second)
+        try await waitUntil { !q.isBusy }
+    }
+
     /// The real pipeline and ffmpeg: a cancelled film must not reach the library.
     @Test func cancelledFilmNeverReachesTheLibrary() async throws {
         let root = try makeTempDir("stop-pipeline"), lib = root.appending(path: "lib"), work = root.appending(path: "work")

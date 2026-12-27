@@ -149,6 +149,8 @@ public final class JobQueue {
     private var ripping: Job?
     private var processing: Job?
     private var delivering: [UUID: Job] = [:]
+    /// Cancelled while only waiting; their files are being removed.
+    private var cleaning: Set<UUID> = []
     @ObservationIgnored private var ripTask: Task<Void, Never>?
     @ObservationIgnored private var processTask: Task<Void, Never>?
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
@@ -166,7 +168,7 @@ public final class JobQueue {
     /// Quitting now would lose something: work in progress, or a film "Rip Again" still knows.
     public var holdsUpdates: Bool { isBusy || jobs.contains { $0.canResume } }
 
-    private var hasActiveWork: Bool { ripping != nil || processing != nil || !delivering.isEmpty }
+    private var hasActiveWork: Bool { ripping != nil || processing != nil || !delivering.isEmpty || !cleaning.isEmpty }
 
     /// Something is running, as opposed to waiting for the user, the library or disk space.
     public var isWorking: Bool {
@@ -234,7 +236,7 @@ public final class JobQueue {
             let services = job.services
             do {
                 let root = try await services.destination.root(allowUI: true)
-                guard job.state == .processing else { await cleanUp(job, encode: prepared); return }
+                try Task.checkCancellation()
                 let report = try await services.processor.deliver(prepared, to: root, onEvent: { event in
                     Task { @MainActor in Self.apply(event, to: job) }
                 })
@@ -242,8 +244,16 @@ public final class JobQueue {
                 guard job.state == .processing else { await copiedDespiteCancel(job, report); return }
                 await finish(job, report: report)
             } catch {
-                if job.state == .processing { failOrWait(job, error) }
-                if job.state.isFinished { await cleanUp(job, encode: prepared) }
+                // Never lose the finished encode to a failed retry: wait for the next one. After a
+                // cancel it stays in the working folder, like giving up on the copy.
+                if job.state == .processing {
+                    let reason = if case PipelineError.libraryUnavailable(_, let why) = error { why }
+                        else { "Couldn't copy to the library: \(error). The encoded film is kept." }
+                    job.progress = nil
+                    set(job, .waitingForLibrary(reason))
+                } else {
+                    await cleanUp(job)
+                }
             }
         }
     }
@@ -283,7 +293,12 @@ public final class JobQueue {
         set(job, .cancelled)
         // Running work cleans up when it has stopped; a job that only waited does it here.
         if ripping !== job, processing !== job, delivering[job.id] == nil {
-            Task { await cleanUp(job); pump() }
+            cleaning.insert(job.id)
+            Task {
+                await cleanUp(job)
+                cleaning.remove(job.id)
+                pump()
+            }
         }
         pump()
     }
@@ -369,7 +384,9 @@ public final class JobQueue {
             return true
         }
         let waitsForLibrary = others.contains { if case .waitingForLibrary = $0.state { true } else { false } }
-        if !unencoded.isEmpty || waitsForLibrary {
+        // A cancelled film counts too until its files are gone; each of these pumps when it ends.
+        let stillStopping = processing != nil || !delivering.isEmpty || !cleaning.isEmpty
+        if !unencoded.isEmpty || waitsForLibrary || stillStopping {
             job.waitingForSpace = "Waiting for disk space until earlier films are in the library (\(amounts))"
         } else {
             job.canResume = true

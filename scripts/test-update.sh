@@ -70,7 +70,7 @@ pgrep -f "$RUN/Contents/MacOS/DiscToPlex" >/dev/null || { echo "FAILED: updated 
 echo "ok: 0.0.1 replaced itself with 0.0.2, the signature is valid, and it restarted"
 finish
 
-refused() { # feed, what the app must have fetched
+refused() { # feed, what the app must have fetched, the refusal Sparkle must report
   launch "$1"
   for _ in $(seq 40); do grep -q "$2" "$WORK/server-$1.log" && break; sleep 0.5; done
   grep -q "$2" "$WORK/server-$1.log" || { echo "FAILED: the app never fetched $2, so this proves nothing"; cat "$WORK/server-$1.log"; exit 1; }
@@ -78,11 +78,11 @@ refused() { # feed, what the app must have fetched
   # and want Sparkle's own refusal too: "not installed yet" is no proof.
   while (( SECONDS - LAUNCHED < 20 )); do sleep 0.5; done
   [[ "$(installed)" == 1 ]] || { echo "FAILED: a bad update was installed"; exit 1; }
-  [[ -n "$(update_error)" ]] || { echo "FAILED: not installed, but Sparkle reported no refusal"; exit 1; }
+  [[ "$(update_error)" == "SUSparkleErrorDomain $3:"*"improperly signed"* ]] || { echo "FAILED: not installed, but not refused for its signature either: $(update_error)"; exit 1; }
   echo "ok: refused, still 0.0.1 ($(update_error))"
   finish
 }
 echo "==> Update list and app signed with another key"
-refused forged appcast.xml
+refused forged appcast.xml 1000        # SUAppcastError
 echo "==> Genuine update list, swapped download"
-refused swapped Disc-to-Plex-0.0.2.zip
+refused swapped Disc-to-Plex-0.0.2.zip 4005   # SUInstallationError

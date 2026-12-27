@@ -64,6 +64,7 @@ public struct SMBMounter: SMBMounting {
             throw MountError.cancelled
         } catch {
             guard allowUI, !neverUI else { throw error }
+            try Task.checkCancellation()        // the job was cancelled meanwhile: no window
             return try await attempt(share, ui: true)
         }
     }
