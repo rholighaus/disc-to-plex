@@ -13,9 +13,19 @@ public struct ProcessResult: Sendable, Equatable {
     }
 }
 
-public enum ProcessError: Error, Equatable {
+public enum ProcessError: Error, Equatable, CustomStringConvertible {
     case launchFailed(String)
     case nonZeroExit(tool: String, code: Int32, stderrTail: String)
+
+    /// Shown to the user as is: the tool's own words, with real line breaks.
+    public var description: String {
+        switch self {
+        case .launchFailed(let reason): return "could not start: \(reason)"
+        case .nonZeroExit(let tool, let code, let stderrTail):
+            let said = stderrTail.trimmingCharacters(in: .whitespacesAndNewlines)
+            return "\(tool) failed (code \(code))" + (said.isEmpty ? "" : ":\n\(said)")
+        }
+    }
 }
 
 public protocol ProcessRunning: Sendable {

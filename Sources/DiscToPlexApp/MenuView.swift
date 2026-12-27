@@ -19,11 +19,11 @@ struct MenuView: View {
             } else {
                 // The menu-bar window offers its content no height, so a ScrollView (or
                 // ViewThatFits) collapses to nothing. Rows take their own height; only a
-                // long queue scrolls, at a fixed height.
-                if model.queue.jobs.count <= 3 {
+                // long queue, or very long messages, scroll at a fixed height.
+                if model.queue.jobs.count <= 3, messageLength < 1000 {
                     jobRows.fixedSize(horizontal: false, vertical: true)
                 } else {
-                    ScrollView { jobRows }.frame(height: 320)
+                    ScrollView { jobRows }.frame(height: 420)
                 }
             }
             Divider()
@@ -32,6 +32,15 @@ struct MenuView: View {
         .padding(12)
         .frame(width: 360)
         .onAppear { model.refreshTools() }
+    }
+
+    /// Messages are shown in full, so a long tool error can be taller than the screen.
+    private var messageLength: Int {
+        model.queue.jobs.reduce(0) { sum, job in
+            var length = job.warnings.reduce(0) { $0 + $1.count }
+            if case .failed(let reason) = job.state { length += reason.count }
+            return sum + length
+        }
     }
 
     private var jobRows: some View {
@@ -128,10 +137,12 @@ struct JobRow: View {
             if let progress = job.progress, !job.state.isFinished {
                 ProgressView(value: progress)
             }
-            Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+            Text(status).font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             ForEach(job.warnings, id: \.self) { warning in
                 Label(warning, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption).foregroundStyle(.orange).lineLimit(3)
+                    .font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
         }
         .padding(8)

@@ -42,12 +42,12 @@ enum Snapshot {
     /// Everything stays inside `temp`.
     static func renderRecovery(temp: URL, secrets: SecretStore, to url: URL) async throws {
         var settings = AppSettings()
-        settings.behaviour.ejectWhenDone = false      // a live performer: never eject a real disk
+        settings.behaviour.ejectWhenDone = true       // `BusyDisc` never passes an eject on
         let config = PipelineConfig(settings: settings, destinationRoot: temp.appending(path: "library"),
                                     workingFolder: temp.appending(path: "work"))
         let model = AppModel(store: SettingsStore(folder: temp.appending(path: "recovery")), secrets: secrets, services: {
             JobServices(reader: QuickReader(), processor: UnreachableLibrary(), lookup: SampleLookup(),
-                        performer: LivePerformer(removableRoots: [config.workingFolder]), config: config)
+                        performer: BusyDisc(others: LivePerformer(removableRoots: [config.workingFolder])), config: config)
         }, live: false)
         let lost = model.queue.add(DetectedDisc(bsdName: "disk6", volumeLabel: "57032D1D2D3D4", kind: .dvd, source: .device("/dev/rdisk6")))
         try await until { lost.state == .needsConfirmation }
@@ -139,6 +139,23 @@ struct QuickReader: DiscReading {
         let file = folder.appending(path: "title_t00.mkv")
         try Data([0]).write(to: file)
         return file
+    }
+}
+
+/// Every eject fails as if another program were using the disc; no real disk is touched.
+struct BusyDisc: ActionPerformer {
+    let others: LivePerformer
+    var isDryRun: Bool { false }
+    func perform(_ action: Action, progress: (@Sendable (String) -> Void)?) async throws {
+        if case .eject = action {
+            throw ProcessError.nonZeroExit(tool: "diskutil", code: 1, stderrTail: """
+                Unmount of disk4 failed: at least one volume could not be unmounted
+                Unmount was dissented by PID 612 (/Applications/Sample Player.app/Contents/MacOS/Sample Player)
+                Dissenter parent PPID 1 (/sbin/launchd)
+
+                """)
+        }
+        try await others.perform(action, progress: progress)
     }
 }
 
