@@ -10,6 +10,7 @@ struct MenuView: View {
         VStack(alignment: .leading, spacing: 10) {
             header
             if !model.problems.isEmpty || model.lastError != nil { problems }
+            if model.updater.waitsForQueue || model.updater.availableVersion != nil { update }
             Divider()
             if model.queue.jobs.isEmpty {
                 Text("Insert a DVD or Blu-ray.")
@@ -79,6 +80,19 @@ struct MenuView: View {
         }
         .font(.caption)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var update: some View {
+        HStack {
+            Image(systemName: "arrow.down.circle.fill").foregroundStyle(.blue)
+            if model.updater.waitsForQueue {
+                Text("The update installs when all films are done.").font(.caption)
+            } else if let version = model.updater.availableVersion {
+                Text("Version \(version) is available").font(.caption)
+                Spacer()
+                Button("Update…") { model.updater.check() }.controlSize(.small)
+            }
+        }
     }
 
     private var footer: some View {

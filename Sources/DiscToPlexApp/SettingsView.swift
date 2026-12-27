@@ -12,9 +12,30 @@ struct SettingsView: View {
             SubtitleSettings(settings: $model.settings.subtitles).tabItem { Label("Subtitles", systemImage: "captions.bubble") }
             PlexSettings(model: model).tabItem { Label("Plex", systemImage: "play.rectangle") }
             AccountSettings(secrets: model.secrets).tabItem { Label("Accounts", systemImage: "key") }
+            UpdateSettings(updater: model.updater).tabItem { Label("Updates", systemImage: "arrow.down.circle") }
         }
         .frame(width: 560)
         .padding(20)
+    }
+}
+
+struct UpdateSettings: View {
+    let updater: Updater
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Check for new versions once a day", isOn: Binding(get: { updater.checksAutomatically },
+                                                                          set: { updater.setChecksAutomatically($0) }))
+                    .disabled(!updater.isRunning)
+                LabeledContent("Version \(Updater.version)") {
+                    Button("Check for Updates…") { updater.check() }.disabled(!updater.isRunning)
+                }
+                Text(updater.startError ?? "New versions come from the project's GitHub page. You decide when to install one; the app never restarts while a film is in progress.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
     }
 }
 

@@ -103,6 +103,10 @@ While one disc encodes you can insert the next. Before each rip the app checks t
 
 ## Updating
 
+The app looks for a new version once a day and shows it in its menu; click **Update…** to see what's new and install it. You can also check yourself, or turn the daily check off, under **Settings → Updates**. It never restarts while a film is in progress.
+
+If you build the app yourself, note that installing an update replaces your build with the released one. To update from source:
+
 ```bash
 git pull
 ```
@@ -127,6 +131,7 @@ swift run disc-to-plex-library --help
 - `Sources/DiscToPlexMedia`: runs the tools and touches files; every write is an `Action` that the dry-run performer only records.
 - `Sources/DiscToPlexApp`: the SwiftUI menu-bar app.
 - `build/Disc to Plex.app/Contents/MacOS/DiscToPlex --snapshot <folder>` renders the windows with sample data to PNG files, without touching settings, the Keychain or any disc.
+- `make release` builds and checks a release in `dist/` without uploading anything; `make release PUBLISH=1` puts it on GitHub. It needs the update signing key, which only the maintainer has. `make test-update` runs a whole update with a throwaway app.
 - `CODESIGN_IDENTITY="Developer ID Application: …" make app` signs for distribution, with the hardened runtime and a timestamp.
 
 ## Credits

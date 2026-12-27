@@ -21,3 +21,4 @@ Read `docs/BRIEF.md` and `docs/DECISIONS.md` before proposing changes.
 
 ## Commands
 - `make build`, `make test`, `make app`, `make run` (the Makefile adds a plugin path that the Command Line Tools need for swift-testing)
+- `make release` (dry run) / `make release PUBLISH=1` (only when the user says so); `make test-update` runs a real update with a throwaway app

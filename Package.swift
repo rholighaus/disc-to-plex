@@ -10,6 +10,10 @@ let package = Package(
         .executable(name: "DiscToPlex", targets: ["DiscToPlexApp"]),
         .executable(name: "disc-to-plex-library", targets: ["LibraryTool"]),
     ],
+    dependencies: [
+        // In-app updates. Pinned: 2.11 is the first version that checks the feed's bundle identifier.
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.1"),
+    ],
     targets: [
         // Pure decision logic: parsing, identification, title selection,
         // stream planning, naming, settings. No processes, no file writes.
@@ -19,7 +23,9 @@ let package = Package(
         .target(name: "DiscToPlexMedia", dependencies: ["DiscToPlexCore"],
                 linkerSettings: [.linkedFramework("DiskArbitration"), .linkedFramework("NetFS")]),
         // The menu-bar app: SwiftUI views over Media. Packaged by scripts/make-app.sh.
-        .executableTarget(name: "DiscToPlexApp", dependencies: ["DiscToPlexMedia"]),
+        .executableTarget(name: "DiscToPlexApp",
+                          dependencies: ["DiscToPlexMedia", .product(name: "Sparkle", package: "Sparkle")],
+                          linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]),
         // One-off library tidying from the command line (moving a flat film folder
         // into Plex's folder per film). Dry run unless given --live.
         .executableTarget(name: "LibraryTool", dependencies: ["DiscToPlexMedia"]),

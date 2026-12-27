@@ -25,7 +25,7 @@ enum Launcher {
 }
 
 struct DiscToPlexApp: App {
-    @State private var model = AppModel()
+    @State private var model = UpdateTest.isActive ? Snapshot.emptyModel() : AppModel()
 
     var body: some Scene {
         MenuBarExtra {

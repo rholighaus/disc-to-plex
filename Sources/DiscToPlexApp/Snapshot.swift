@@ -8,6 +8,12 @@ import SwiftUI
 /// folder, an in-memory secret store and dry-run, so it touches nothing real.
 @MainActor
 enum Snapshot {
+    /// The app with nothing real behind it, for `UpdateTest`.
+    static func emptyModel() -> AppModel {
+        let temp = FileManager.default.temporaryDirectory.appending(path: "disc-to-plex-update-test")
+        return AppModel(store: SettingsStore(folder: temp), secrets: InMemorySecretStore(), live: false)
+    }
+
     static func run(to folder: URL) async throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let temp = FileManager.default.temporaryDirectory.appending(path: "disc-to-plex-snapshot-\(UUID().uuidString)")
@@ -34,6 +40,7 @@ enum Snapshot {
         try render(EncodingSettings(settings: .constant(AppSettings().encoding)).frame(width: 560), to: folder.appending(path: "settings-encoding.png"))
         try render(SubtitleSettings(settings: .constant(AppSettings().subtitles)).frame(width: 560), to: folder.appending(path: "settings-subtitles.png"))
         try render(AccountSettings(secrets: secrets).frame(width: 560), to: folder.appending(path: "settings-accounts.png"))
+        try render(UpdateSettings(updater: model.updater).frame(width: 560), to: folder.appending(path: "settings-updates.png"))
         try render(PlexSettings(model: model).frame(width: 560), to: folder.appending(path: "settings-plex.png"))
         try? FileManager.default.removeItem(at: temp)
     }

@@ -4,7 +4,7 @@
 TESTING_PLUGINS := $(shell xcode-select -p)/usr/lib/swift/host/plugins/testing
 TEST_FLAGS := $(if $(wildcard $(TESTING_PLUGINS)),-Xswiftc -plugin-path -Xswiftc $(TESTING_PLUGINS))
 
-.PHONY: build test app run
+.PHONY: build test app run release test-update
 build:
 	swift build
 
@@ -17,3 +17,10 @@ app:
 
 run: app
 	open "build/Disc to Plex.app"
+
+# Dry run by default; publish with: make release PUBLISH=1
+release:
+	scripts/release.sh $(if $(PUBLISH),--publish)
+
+test-update:
+	scripts/test-update.sh

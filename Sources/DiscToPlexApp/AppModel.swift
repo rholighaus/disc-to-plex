@@ -17,6 +17,7 @@ final class AppModel {
 
     let queue: JobQueue
     let plex: PlexAccount
+    private(set) var updater: Updater!
     @ObservationIgnored let secrets: SecretStore
     @ObservationIgnored private let store: SettingsStore
     @ObservationIgnored private var watcher: DiscWatcher?
@@ -39,6 +40,21 @@ final class AppModel {
         factory.make = services ?? { [unowned self] in self.makeServices() }
         queue.onChange = { [weak self] job in self?.jobChanged(job) }
 
+        updater = Updater(isBusy: { [weak self] in self?.queue.isBusy ?? false || UpdateTest.filmInProgress }, onFound: { [weak self] version in
+            self?.notifier?.post(title: "Update available", body: "Disc to Plex \(version) is ready to install from the menu.")
+        })
+
+        if live || UpdateTest.isActive {
+            updater.start()
+            followQueueForUpdates()
+        }
+        if UpdateTest.isActive {
+            Task { [updater] in
+                try? await Task.sleep(for: .seconds(12))
+                UpdateTest.filmInProgress = false
+                updater?.queueChanged()
+            }
+        }
         guard live else { return }
         notifier = Notifier()
         watcher = DiscWatcher()
@@ -63,6 +79,14 @@ final class AppModel {
         } onChange: { [weak self] in
             Task { @MainActor in self?.updateSleepBlocker() }
         }
+    }
+
+    /// Lets a postponed update install once the last film is done.
+    private func followQueueForUpdates() {
+        _ = withObservationTracking { queue.isBusy } onChange: { [weak self] in
+            Task { @MainActor in self?.followQueueForUpdates() }
+        }
+        updater.queueChanged()
     }
 
     // MARK: Status
