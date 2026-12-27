@@ -11,7 +11,7 @@ A macOS menu-bar app for Apple Silicon. Insert a DVD or Blu-ray and confirm the 
 
 The output is chosen so that an Apple TV and typical smart-TV Plex apps play it directly, without Plex transcoding. See [docs/BRIEF.md](docs/BRIEF.md) for the full specification and [docs/DECISIONS.md](docs/DECISIONS.md) for what was verified along the way.
 
-**Status:** early, but in daily use with DVDs. Blu-ray and 4K quality settings are not calibrated yet. There is no download; you build the app yourself (about 10 minutes, mostly waiting).
+**Status:** early, but in daily use with DVDs. Blu-ray and 4K quality settings are not calibrated yet. [Download the latest version](https://github.com/rholighaus/disc-to-plex/releases/latest), or build it yourself.
 
 Ripping copy-protected discs may not be legal where you live. This app only drives MakeMKV and ffmpeg.
 
@@ -25,6 +25,16 @@ Ripping copy-protected discs may not be legal where you live. This app only driv
 - Optional: an [OpenSubtitles](https://www.opensubtitles.com/consumers) API key and account, for films whose disc has no English subtitles.
 
 ## Install
+
+1. Download `Disc-to-Plex-….zip` from the [latest release](https://github.com/rholighaus/disc-to-plex/releases/latest) and unpack it.
+2. Move **Disc to Plex** to the **Applications** folder.
+3. Open it. macOS blocks it the first time, because the app is self-signed and not notarised by Apple. Close the message, open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
+
+Only the first installation needs this; later versions install from [inside the app](#updating). ffmpeg is included, MakeMKV is not (see above). Continue with [First start](#first-start).
+
+## Build it yourself
+
+You don't need this if you downloaded the app. It takes about 10 minutes, mostly waiting, plus the time to install Xcode.
 
 ### 1. Install Xcode
 
@@ -97,7 +107,7 @@ macOS will ask a few things the first time:
 - **Access to files on a removable volume** (for the disc): choose **Allow**.
 - **Notifications:** allow them if you want to hear when a film is done.
 
-If you built the app with the signing certificate from step 4, these answers survive rebuilds.
+These answers survive updates, and also rebuilds if you built the app with the signing certificate from step 4.
 
 ## Using it
 
