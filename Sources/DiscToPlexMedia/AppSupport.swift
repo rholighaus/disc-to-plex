@@ -69,6 +69,11 @@ public struct Destination: DestinationResolving {
         self.mounter = mounter
     }
 
+    /// `status` off the main thread: a share whose server has gone can block for a long time.
+    public func checkStatus() async -> Result<URL, DestinationError> {
+        await withCheckedContinuation { c in BackgroundWork.files.async { c.resume(returning: status) } }
+    }
+
     /// Current state without mounting anything (for the menu and Settings).
     public var status: Result<URL, DestinationError> {
         switch settings.kind {

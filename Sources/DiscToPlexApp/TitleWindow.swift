@@ -2,7 +2,7 @@ import DiscToPlexCore
 import DiscToPlexMedia
 import SwiftUI
 
-/// Confirms the film for the first job that needs it. Enter takes the highlighted
+/// Confirms the film for `JobQueue.confirming`. Enter takes the highlighted
 /// suggestion (the best match unless the user picks another).
 struct TitleWindow: View {
     let model: AppModel
@@ -10,12 +10,12 @@ struct TitleWindow: View {
 
     var body: some View {
         Group {
-            if let job = model.jobNeedingUser {
+            if let job = model.queue.confirming {
                 switch job.state {
                 case .needsTitlePick(let titles):
-                    TitlePicker(job: job, titles: titles) { model.queue.pickTitle(job, $0) }
+                    TitlePicker(job: job, titles: titles) { model.queue.pickTitle(job, $0) }.id(job.id)
                 default:
-                    MovieConfirmation(model: model, job: job)
+                    MovieConfirmation(model: model, job: job).id(job.id)   // nothing typed or picked carries over
                 }
             } else {
                 ContentUnavailableView("Nothing to confirm", systemImage: "checkmark.circle",
@@ -23,7 +23,7 @@ struct TitleWindow: View {
                     .frame(width: 520, height: 300)
             }
         }
-        .onChange(of: model.jobNeedingUser == nil) { _, none in
+        .onChange(of: model.queue.confirming == nil) { _, none in
             if none { close() }
         }
     }
@@ -93,7 +93,6 @@ struct MovieConfirmation: View {
         .padding(20)
         .frame(width: 720)
         .onAppear(perform: start)
-        .onChange(of: job.id) { selection = nil; start() }
     }
 
     /// A meaningless label leaves the box empty and ready to type in.

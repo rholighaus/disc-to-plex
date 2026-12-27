@@ -35,26 +35,26 @@ public final class PlexAccount {
         self.pollInterval = pollInterval
     }
 
-    var token: String? { (try? secrets.get(.plexToken)) ?? nil }
+    private func token() async -> String? { await secrets.value(.plexToken) }
 
     /// A random id for this installation, created once; Plex lists the app under it.
-    func client() throws -> PlexClient {
-        var id = (try? secrets.get(.plexClientIdentifier)) ?? nil
+    func client() async throws -> PlexClient {
+        var id = await secrets.value(.plexClientIdentifier)
         if id == nil {
             id = UUID().uuidString
-            try secrets.set(id, for: .plexClientIdentifier)
+            try await secrets.write(id, for: .plexClientIdentifier)
         }
         return PlexClient(clientIdentifier: id!, transport: transport)
     }
 
     /// Checks the stored token (on opening Settings).
     public func refresh() async {
-        guard let token else { state = .signedOut; return }
+        guard let token = await token() else { state = .signedOut; return }
         state = .checking
         do {
             state = .signedIn(try await client().username(token: token))
         } catch PlexClient.ClientError.unauthorized {
-            forgetTokens()
+            await forgetTokens()
             state = .failed("Plex no longer accepts the sign-in. Sign in again.")
         } catch {
             // Offline or plex.tv down: keep the token.
@@ -67,7 +67,7 @@ public final class PlexAccount {
         signInTask?.cancel()
         signInTask = Task {
             do {
-                let client = try client()
+                let client = try await client()
                 let pin = try await client.createPin()
                 let url = client.authURL(for: pin)
                 state = .waiting(url)
@@ -76,7 +76,7 @@ public final class PlexAccount {
                 while ContinuousClock.now < deadline {
                     try await Task.sleep(for: pollInterval)
                     if let token = try await client.checkPin(id: pin.id).authToken, !token.isEmpty {
-                        try secrets.set(token, for: .plexToken)
+                        try await secrets.write(token, for: .plexToken)
                         state = .signedIn(try await client.username(token: token))
                         await loadServers()
                         return
@@ -84,7 +84,7 @@ public final class PlexAccount {
                 }
                 state = .failed("The sign-in code expired. Try again.")
             } catch is CancellationError {
-                state = token == nil ? .signedOut : state
+                // Whoever cancelled (Cancel, Sign Out, a new sign-in) set the state.
             } catch {
                 state = .failed("Sign-in failed: \(error)")
             }
@@ -99,18 +99,18 @@ public final class PlexAccount {
 
     public func signOut() {
         cancelSignIn()
-        forgetTokens()
+        Task { await forgetTokens() }
         servers = []
         sections = []
     }
 
-    private func forgetTokens() {
-        try? secrets.set(nil, for: .plexToken)
-        try? secrets.set(nil, for: .plexServerToken)
+    private func forgetTokens() async {
+        try? await secrets.write(nil, for: .plexToken)
+        try? await secrets.write(nil, for: .plexServerToken)
     }
 
     public func loadServers() async {
-        guard let token else { return }
+        guard let token = await token() else { return }
         busy = true
         defer { busy = false }
         do {
@@ -123,17 +123,17 @@ public final class PlexAccount {
 
     /// Finds an address that answers, stores the server's token, and returns the address.
     public func choose(_ server: PlexClient.Server) async -> URL? {
-        guard let userToken = token else { return nil }
+        guard let userToken = await token() else { return nil }
         let serverToken = server.accessToken ?? userToken
         busy = true
         defer { busy = false }
         message = "Looking for \(server.name)…"
         let client: PlexClient
-        do { client = try self.client() } catch { message = "\(error)"; return nil }
+        do { client = try await self.client() } catch { message = "\(error)"; return nil }
         for connection in server.connections {
             guard let url = URL(string: connection.uri) else { continue }
             if await client.reachable(url, token: serverToken) {
-                try? secrets.set(serverToken, for: .plexServerToken)
+                try? await secrets.write(serverToken, for: .plexServerToken)
                 message = nil
                 await loadSections(server: url)
                 return url
@@ -144,7 +144,9 @@ public final class PlexAccount {
     }
 
     public func loadSections(server: URL) async {
-        guard let token = ((try? secrets.get(.plexServerToken)) ?? nil) ?? self.token else { return }
+        var stored = await secrets.value(.plexServerToken)
+        if stored == nil { stored = await token() }
+        guard let token = stored else { return }
         busy = true
         defer { busy = false }
         do {

@@ -49,6 +49,23 @@ struct DeliveryTests {
         #expect(!FileManager.default.fileExists(atPath: prepared.jobFolder.path))      // cleaned up
     }
 
+    @Test func aLeftoverSubtitleFileOnlyWarns() async throws {
+        let root = try makeTempDir("deliver-old-srt")
+        let work = root.appending(path: "work"), lib = root.appending(path: "lib")
+        let prepared = try sampleFilm(work.appending(path: "job-7"))
+        let folder = lib.appending(path: testSettings().naming.moviePath(title: "Film", year: 2001, tmdbID: 7)).deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let old = folder.appending(path: "Film (2001) {tmdb-7}.en.srt")
+        try Data([9]).write(to: old)
+        let pipeline = FilmPipeline(performer: LivePerformer(removableRoots: [work]), log: ActionLog())
+        let report = try await pipeline.deliver(prepared, to: lib)
+        #expect(report.warnings.count == 1 && report.warnings[0].contains("Film (2001) {tmdb-7}.en.srt"))
+        #expect(report.subtitlePaths.isEmpty)
+        #expect(try Data(contentsOf: old) == Data([9]))                                 // untouched
+        #expect(FileManager.default.fileExists(atPath: report.videoPath.path))
+        #expect(!FileManager.default.fileExists(atPath: prepared.jobFolder.path))
+    }
+
     @Test func aDifferentFileIsNeverOverwritten() async throws {
         let root = try makeTempDir("deliver-clash")
         let work = root.appending(path: "work"), lib = root.appending(path: "lib")
@@ -365,7 +382,7 @@ struct StoppingWorkTests {
     }
 
     /// The real pipeline and ffmpeg: a cancelled film must not reach the library.
-    @Test func cancelledFilmNeverReachesTheLibrary() async throws {
+    @Test(.enabled(if: toolsAvailable && videoToolboxHEVCWorks)) func cancelledFilmNeverReachesTheLibrary() async throws {
         let root = try makeTempDir("stop-pipeline"), lib = root.appending(path: "lib"), work = root.appending(path: "work")
         try FileManager.default.createDirectory(at: lib, withIntermediateDirectories: true)
         let sample = root.appending(path: "sample.mkv")

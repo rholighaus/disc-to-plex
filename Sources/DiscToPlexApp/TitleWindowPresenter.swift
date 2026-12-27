@@ -1,4 +1,5 @@
 import AppKit
+import DiscToPlexMedia
 import SwiftUI
 
 /// Shows the title window from AppKit. A SwiftUI `Window` scene can only be opened with
@@ -9,7 +10,12 @@ final class TitleWindowPresenter: NSObject, NSWindowDelegate {
     static let shared = TitleWindowPresenter()
     private var window: NSWindow?
 
-    func show(_ model: AppModel) {
+    private weak var queue: JobQueue?
+
+    /// A disc already in the window stays, unless `replacing` (the user asked for this one).
+    func show(_ model: AppModel, job: Job, replacing: Bool = false) {
+        queue = model.queue
+        model.queue.startConfirming(job, replacing: replacing)
         if window == nil {
             let host = NSHostingController(rootView: TitleWindow(model: model, close: { [weak self] in self?.close() }))
             host.sizingOptions = [.preferredContentSize]
@@ -32,5 +38,8 @@ final class TitleWindowPresenter: NSObject, NSWindowDelegate {
 
     func close() { window?.close() }
 
-    func windowWillClose(_ notification: Notification) { window = nil }
+    func windowWillClose(_ notification: Notification) {
+        window = nil
+        queue?.stopConfirming()
+    }
 }

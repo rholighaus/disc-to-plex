@@ -170,3 +170,11 @@ Tested with the owner's own Plex server and SMB share (details kept out of this 
   - Rips and encodes of failed and cancelled jobs are deleted unless "Keep temporary files" is on. An encode waiting for "Retry Copy" is kept: after a failed retry it waits again, and after giving up or cancelling a retry it stays in the working folder. Leftovers of a crash or a quit are not cleaned up.
   - An unreachable library when the encode starts no longer fails the job: it is needed only for the copy, which then waits for "Retry Copy".
 - **Building needs Xcode:** the Command Line Tools have no `SwiftUIMacros` plugin.
+
+## 2026-12-27: 0.2.1
+
+- **Nothing slow on the main thread:** Keychain calls run on one serial queue (they block while macOS asks for permission, and order matters for sign-in and sign-out); library checks run on their own queue, because a share whose server has gone can block for a long time. The menu shows the last answers and checks again when it opens. While a check runs, only the newest request waits (`LatestCheck`), so a hung share doesn't pile up threads. The key check is not repeated on window focus: answering a Keychain question gives focus back, which would ask again.
+- **A job gets its keys while it is being read** (`JobServices.complete`), not when the disc is detected.
+- **Settings → Accounts saves only changed keys**, so a key the Keychain refused to show isn't wiped by saving another.
+- **Several drives:** each disc is its own job; reading runs side by side, ripping one at a time. The title window keeps its disc (`JobQueue.confirming`) until that one is dealt with; "Confirm…" switches it on purpose. Not tried with two real drives.
+- **A different subtitle file already in the library** is kept and reported as a warning; the film itself still never overwrites anything.

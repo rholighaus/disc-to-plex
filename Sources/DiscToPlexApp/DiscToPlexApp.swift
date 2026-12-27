@@ -51,7 +51,7 @@ struct MenuLabel: View {
     }
 
     private var icon: String {
-        if model.jobNeedingUser != nil { return "opticaldisc.fill" }
+        if model.needsUser { return "opticaldisc.fill" }
         return model.queue.isBusy ? "opticaldiscdrive.fill" : "opticaldiscdrive"
     }
 }

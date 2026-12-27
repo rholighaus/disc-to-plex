@@ -8,10 +8,19 @@ import Observation
 @MainActor @Observable
 final class AppModel {
     var settings: AppSettings {
-        didSet { saveSettings() }
+        didSet {
+            saveSettings()
+            if settings.destination != oldValue.destination { checkDestination() }
+        }
     }
     private(set) var tools = ToolStatus()
     private(set) var lastError: String?
+    /// The library's state as last checked, in the background; nil until the first answer.
+    private(set) var destination: Result<URL, DestinationError>?
+    /// nil until checked.
+    private(set) var hasTMDBKey: Bool?
+    @ObservationIgnored private lazy var destinationCheck = LatestCheck<Result<URL, DestinationError>> { [weak self] in self?.destination = $0 }
+    @ObservationIgnored private lazy var keyCheck = LatestCheck<Bool> { [weak self] in self?.hasTMDBKey = $0 }
     /// false in snapshot mode: no windows, notifications or disc watching.
     @ObservationIgnored private let live: Bool
 
@@ -91,18 +100,32 @@ final class AppModel {
 
     // MARK: Status
 
-    var destination: Result<URL, DestinationError> { Destination(settings.destination).status }
+    /// Looks again at everything the menu warns about. Both checks can block (a server that
+    /// has gone, a Keychain question), so the menu shows the last answers meanwhile.
+    func refreshStatus() {
+        tools = ToolStatus()
+        checkDestination()
+        checkKeys()
+    }
+
+    func checkDestination() {
+        let destination = Destination(settings.destination)
+        destinationCheck.request { await destination.checkStatus() }
+    }
+
+    func checkKeys() {
+        let secrets = secrets
+        keyCheck.request { await secrets.value(.tmdbCredential) != nil }
+    }
 
     var problems: [String] {
         var p = tools.problems
-        if case .failure(let e) = destination, e.isProblem { p.append(e.description) }
-        if (try? secrets.get(.tmdbCredential)) == nil { p.append("No TMDB key: titles can't be looked up. Add one in Settings → Accounts.") }
+        if case .failure(let e)? = destination, e.isProblem { p.append(e.description) }
+        if hasTMDBKey == false { p.append("No TMDB key: titles can't be looked up. Add one in Settings → Accounts.") }
         return p
     }
 
-    var jobNeedingUser: Job? { queue.jobs.first { $0.state.needsUser } }
-
-    func refreshTools() { tools = ToolStatus() }
+    var needsUser: Bool { queue.jobs.contains { $0.state.needsUser } }
 
     // MARK: Actions
 
@@ -151,6 +174,7 @@ final class AppModel {
 
     /// Settings → "Connect": mounts the share now (macOS may ask for the password).
     func connectDestination() async -> String {
+        defer { checkDestination() }
         do {
             let root = try await Destination(settings.destination).root(allowUI: true)
             return "Connected: films go to \(root.appending(path: settings.destination.moviesFolder).path)"
@@ -159,14 +183,10 @@ final class AppModel {
         }
     }
 
-    var homeAssistantURL: URL? {
-        ((try? secrets.get(.homeAssistantWebhookURL)) ?? nil).flatMap { try? HomeAssistantWebhook.validate($0) }
-    }
-
     /// Settings → "Send test": the one webhook call made outside a job, and in dry-run too,
     /// because the user asked for it.
     func sendHomeAssistantTest() async -> String {
-        guard let url = homeAssistantURL else { return HomeAssistantWebhook.URLError.invalid.description }
+        guard let url = await secrets.value(.homeAssistantWebhookURL).flatMap({ try? HomeAssistantWebhook.validate($0) }) else { return HomeAssistantWebhook.URLError.invalid.description }
         do {
             let request = try HomeAssistantWebhook.request(url: url, event: .init(event: .test, title: "Test from Disc to Plex", dryRun: settings.behaviour.dryRun))
             let (_, response) = try await HTTPTransports.urlSession(request.urlRequest)
@@ -180,26 +200,34 @@ final class AppModel {
 
     // MARK: Services
 
+    /// The services as far as the settings go; `complete` adds what needs the Keychain.
     private func makeServices() -> JobServices {
-        let s = settings
+        let s = settings, secrets = secrets
         let working = Paths.workingFolder(s.behaviour)
         // The real root comes from `destination` when the job reaches the library.
-        let root = (try? destination.get()) ?? URL(filePath: "/Volumes/Disc to Plex destination unavailable")
-        let config = PipelineConfig(settings: s, destinationRoot: root, workingFolder: working)
+        let config = PipelineConfig(settings: s, destinationRoot: URL(filePath: "/Volumes/Disc to Plex destination unavailable"),
+                                    workingFolder: working)
         let log = ActionLog()
         let performer: ActionPerformer = s.behaviour.dryRun
             ? DryRunPerformer(log: log)
             : LivePerformer(removableRoots: [working], log: log)
-        let lookup = (try? secrets.get(.tmdbCredential)).flatMap { $0 }.map {
-            TitleIdentifier(tmdb: TMDBClient(credential: $0))
+        let basic = JobServices(reader: DiscRipper(performer: performer), processor: FilmPipeline(performer: performer, log: log),
+                                lookup: nil, performer: performer, config: config, destination: Destination(s.destination))
+        var services = basic
+        services.complete = {
+            await BackgroundWork.withKeychain {
+                func secret(_ key: SecretKey) -> String? { (try? secrets.get(key)) ?? nil }
+                var full = basic
+                full.lookup = secret(.tmdbCredential).map { TitleIdentifier(tmdb: TMDBClient(credential: $0)) }
+                full.processor = FilmPipeline(performer: performer, log: log, downloader: OpenSubtitlesService.fromSecrets(secrets))
+                let webhook = s.behaviour.notifyHomeAssistant
+                    ? secret(.homeAssistantWebhookURL).flatMap { try? HomeAssistantWebhook.validate($0) } : nil
+                full.library = LibraryUpdater(performer: performer, plex: PlexTarget.from(s.plex, secrets: secrets), webhook: webhook,
+                                              libraryFolderName: s.destination.libraryFolderName)
+                return full
+            }
         }
-        let pipeline = FilmPipeline(performer: performer, log: log, downloader: OpenSubtitlesService.fromSecrets(secrets))
-        let library = LibraryUpdater(performer: performer, plex: PlexTarget.from(s.plex, secrets: secrets),
-                                     webhook: s.behaviour.notifyHomeAssistant ? homeAssistantURL : nil,
-                                     libraryFolderName: s.destination.libraryFolderName)
-        return JobServices(reader: DiscRipper(performer: performer), processor: pipeline,
-                           lookup: lookup, performer: performer, config: config,
-                           destination: Destination(s.destination), library: library)
+        return services
     }
 
     private func saveSettings() {
@@ -212,7 +240,7 @@ final class AppModel {
             // The menu row offers "Rip Again"; no title window for a disc already confirmed.
             notifier?.post(title: "Same disc as before", body: "Rip \(job.earlierAttempt?.displayName ?? "it") again from the menu.")
         case .needsConfirmation, .needsTitlePick:
-            if live { TitleWindowPresenter.shared.show(self) }
+            if live { TitleWindowPresenter.shared.show(self, job: job) }
             notifier?.post(title: "Confirm the title", body: job.disc.volumeLabel ?? "Disc inserted")
         case .done:
             notifier?.post(title: job.isDryRun ? "Dry run finished" : "Ready in Plex", body: job.displayName)

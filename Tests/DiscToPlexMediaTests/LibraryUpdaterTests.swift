@@ -136,8 +136,8 @@ struct PlexAccountTests {
         #expect(try secrets.get(.plexServerToken) == "SRVTOKEN")
         #expect(account.sections.map(\.title) == ["Films"])
         account.signOut()
-        #expect(try secrets.get(.plexToken) == nil && secrets.get(.plexServerToken) == nil)
         #expect(account.state == .signedOut)
+        try await waitUntil { (try? secrets.get(.plexToken)) == nil && (try? secrets.get(.plexServerToken)) == nil }
     }
 
     @Test func deadTokenSignsOut() async throws {

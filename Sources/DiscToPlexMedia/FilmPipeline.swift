@@ -81,6 +81,8 @@ public struct PipelineReport: Sendable {
     public var missingSubtitles: [SubtitleKind: String]
     public var actions: [Action]
     public var notes: [String]
+    /// What the user should see although the film is in the library.
+    public var warnings: [String] = []
 }
 
 public enum PipelineError: Error, Equatable, CustomStringConvertible {
@@ -255,6 +257,7 @@ public struct FilmPipeline: Sendable {
         let videoPath = root.appending(path: naming.moviePath(title: movie.title, year: movie.year, tmdbID: movie.id))
         onEvent(.copying)
         var subtitlePaths: [SubtitleKind: URL] = [:]
+        var warnings: [String] = []
         do {
             // A share mount point that has gone: don't let createDirectory try /Volumes.
             if root.path.hasPrefix("/Volumes/"), !FileManager.default.fileExists(atPath: root.path) {
@@ -263,14 +266,20 @@ public struct FilmPipeline: Sendable {
             try await performer.perform(.createDirectory(videoPath.deletingLastPathComponent()))
             try await copyUnlessDone(prepared.encoded, to: videoPath)
             // Unstructured, so a cancel now doesn't leave the film without its subtitles.
-            subtitlePaths = try await Task {
+            (subtitlePaths, warnings) = try await Task {
                 var paths: [SubtitleKind: URL] = [:]
+                var warnings: [String] = []
                 for (kind, file) in prepared.subtitles.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
                     let dest = root.appending(path: naming.subtitlePath(title: movie.title, year: movie.year, tmdbID: movie.id, language: .english, kind: kind))
-                    try await copyUnlessDone(file, to: dest)
-                    paths[kind] = dest
+                    do {
+                        try await copyUnlessDone(file, to: dest)
+                        paths[kind] = dest
+                    } catch ActionError.destinationExists {
+                        // The film itself is in place, so this is no reason to call it failed.
+                        warnings.append("Kept the \(kind.rawValue) subtitles that were already in the library, not this disc's: \(dest.lastPathComponent)")
+                    }
                 }
-                return paths
+                return (paths, warnings)
             }.value
         } catch let error as CancellationError {
             throw error
@@ -288,7 +297,7 @@ public struct FilmPipeline: Sendable {
         onEvent(.finished)
         return PipelineReport(dryRun: performer.isDryRun, plan: prepared.plan, scanType: prepared.scanType, videoPath: videoPath,
                               subtitlePaths: subtitlePaths, missingSubtitles: prepared.missingSubtitles, actions: log.actions,
-                              notes: prepared.plan.notes + prepared.notes)
+                              notes: prepared.plan.notes + prepared.notes, warnings: warnings)
     }
 
     /// A file of the same size at the destination is our own finished copy from an

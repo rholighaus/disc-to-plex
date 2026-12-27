@@ -30,6 +30,8 @@ Ripping copy-protected discs may not be legal where you live. This app only driv
 2. Move **Disc to Plex** to the **Applications** folder.
 3. Open it. macOS blocks it the first time, because the app is self-signed and not notarised by Apple. Close the message, open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
 
+If it still won't open, or macOS says it is not responding, restart the Mac and open it again.
+
 Only the first installation needs this; later versions install from [inside the app](#updating). ffmpeg is included, MakeMKV is not (see above). Continue with [First start](#first-start).
 
 ## Build it yourself
@@ -113,7 +115,7 @@ These answers survive updates, and also rebuilds if you built the app with the s
 
 Insert a disc. A **Confirm Title** window opens with the suggested film, its poster and year. Press Return to accept, double-click another match, or type a different title to search. That is the only step that needs you; the menu shows progress, and a notification says when the film is in Plex.
 
-While one disc encodes you can insert the next. Before each rip the app checks that the disk has room for it; if earlier films still need the space, the disc waits its turn. The Mac stays awake while the app is working (you can turn that off under **General**), but closing a laptop's lid still puts it to sleep. If the library share is unreachable when a film is ready, the encoded film is kept and the menu offers **Retry Copy**. If the drive disconnects during a rip, put the same disc back and choose **Rip Again**.
+While one disc encodes you can insert the next. Before each rip the app checks that the disk has room for it; if earlier films still need the space, the disc waits its turn. With more than one drive you can load several discs at once: confirm each film, and they are ripped one after another. The Mac stays awake while the app is working (you can turn that off under **General**), but closing a laptop's lid still puts it to sleep. If the library share is unreachable when a film is ready, the encoded film is kept and the menu offers **Retry Copy**. If the drive disconnects during a rip, put the same disc back and choose **Rip Again**.
 
 ## Updating
 

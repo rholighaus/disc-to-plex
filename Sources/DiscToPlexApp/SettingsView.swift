@@ -11,7 +11,7 @@ struct SettingsView: View {
             EncodingSettings(settings: $model.settings.encoding).tabItem { Label("Encoding", systemImage: "film") }
             SubtitleSettings(settings: $model.settings.subtitles).tabItem { Label("Subtitles", systemImage: "captions.bubble") }
             PlexSettings(model: model).tabItem { Label("Plex", systemImage: "play.rectangle") }
-            AccountSettings(secrets: model.secrets).tabItem { Label("Accounts", systemImage: "key") }
+            AccountSettings(secrets: model.secrets, onSave: model.checkKeys).tabItem { Label("Accounts", systemImage: "key") }
             UpdateSettings(updater: model.updater).tabItem { Label("Updates", systemImage: "arrow.down.circle") }
         }
         .frame(width: 560)
@@ -62,6 +62,7 @@ struct GeneralSettings: View {
                 }
                 TextField("Movies folder", text: $model.settings.destination.moviesFolder, prompt: Text("Top of the share"))
                 switch model.destination {
+                case nil: Text("Checking the library…").font(.caption).foregroundStyle(.secondary)
                 case .success(let url): Text("Films go to \(url.appending(path: model.settings.destination.moviesFolder).path)").font(.caption).foregroundStyle(.secondary)
                 case .failure(let error): Text(error.description).font(.caption).foregroundStyle(error.isProblem ? .orange : .secondary)
                 }
@@ -192,7 +193,11 @@ struct SubtitleSettings: View {
 /// of `Settings`.
 struct AccountSettings: View {
     let secrets: SecretStore
+    var onSave: () -> Void = {}
     @State private var values: [SecretKey: String] = [:]
+    /// What the Keychain holds; nil until read. Only changes are saved, so a key that
+    /// couldn't be read is never wiped by saving another.
+    @State private var stored: [SecretKey: String]?
     @State private var saved = false
     @State private var error: String?
 
@@ -221,33 +226,44 @@ struct AccountSettings: View {
                 if let error { Text(error).foregroundStyle(.red).font(.caption) }
                 else if saved { Text("Saved to the Keychain").foregroundStyle(.secondary).font(.caption) }
                 Spacer()
-                Button("Save") { save() }.keyboardShortcut(.defaultAction)
+                Button("Save") { Task { await save() } }.keyboardShortcut(.defaultAction)
             }
         }
+        .disabled(stored == nil)
         .formStyle(.grouped)
         .textFieldStyle(.roundedBorder)
-        .onAppear(perform: load)
+        .task { await load() }
     }
 
     private func binding(_ key: SecretKey) -> Binding<String> {
         Binding(get: { values[key] ?? "" }, set: { values[key] = $0; saved = false })
     }
 
-    private func load() {
-        for (key, _, _, _) in fields { values[key] = (try? secrets.get(key)).flatMap { $0 } ?? "" }
+    private func load() async {
+        guard stored == nil else { return }
+        var found: [SecretKey: String] = [:]
+        for (key, label, _, _) in fields {
+            do { found[key] = try await secrets.read(key) }
+            catch { self.error = "Could not read the \(label) from the Keychain: \(error)" }
+        }
+        values = found
+        stored = found
     }
 
-    private func save() {
+    private func save() async {
         do {
             for (key, _, _, _) in fields {
                 let value = values[key]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                try secrets.set(value.isEmpty ? nil : value, for: key)
+                guard value != stored?[key] ?? "" else { continue }
+                try await secrets.write(value.isEmpty ? nil : value, for: key)
+                stored?[key] = value
             }
             error = nil
             saved = true
         } catch {
             self.error = "Keychain error: \(error)"
         }
+        onSave()
     }
 }
 
@@ -342,13 +358,16 @@ struct PlexSettings: View {
             Section("Home Assistant") {
                 Toggle("Tell Home Assistant when a film is done or fails", isOn: $model.settings.behaviour.notifyHomeAssistant)
                 SecureField("Webhook URL", text: $webhook, prompt: Text("http://homeassistant.local:8123/api/webhook/…"))
-                    .onSubmit(saveWebhook)
+                    .onSubmit { Task { await saveWebhook() } }
                 HStack {
-                    Button("Save") { saveWebhook() }
+                    Button("Save") { Task { await saveWebhook() } }
                     Button("Send Test") {
-                        saveWebhook()
                         sending = true
-                        Task { webhookResult = await model.sendHomeAssistantTest(); sending = false }
+                        Task {
+                            await saveWebhook()
+                            webhookResult = await model.sendHomeAssistantTest()
+                            sending = false
+                        }
                     }
                     .disabled(sending || webhook.isEmpty)
                     if sending { ProgressView().controlSize(.small) }
@@ -362,7 +381,7 @@ struct PlexSettings: View {
         .formStyle(.grouped)
         .textFieldStyle(.roundedBorder)
         .task {
-            webhook = ((try? model.secrets.get(.homeAssistantWebhookURL)) ?? nil) ?? ""
+            if let saved = await model.secrets.value(.homeAssistantWebhookURL), webhook.isEmpty { webhook = saved }
             await account.refresh()
             if case .signedIn = account.state {
                 await account.loadServers()
@@ -371,16 +390,16 @@ struct PlexSettings: View {
         }
     }
 
-    private func saveWebhook() {
+    private func saveWebhook() async {
         let value = webhook.trimmingCharacters(in: .whitespaces)
         if value.isEmpty {
-            try? model.secrets.set(nil, for: .homeAssistantWebhookURL)
+            try? await model.secrets.write(nil, for: .homeAssistantWebhookURL)
             webhookResult = nil
             return
         }
         do {
             _ = try HomeAssistantWebhook.validate(value)
-            try model.secrets.set(value, for: .homeAssistantWebhookURL)
+            try await model.secrets.write(value, for: .homeAssistantWebhookURL)
             webhookResult = "Saved to the Keychain."
         } catch {
             webhookResult = "\(error)"

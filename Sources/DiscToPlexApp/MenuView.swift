@@ -32,7 +32,7 @@ struct MenuView: View {
         }
         .padding(12)
         .frame(width: 360)
-        .onAppear { model.refreshTools() }
+        .onAppear { model.refreshStatus() }
     }
 
     /// Messages are shown in full, so a long tool error can be taller than the screen.
@@ -47,7 +47,7 @@ struct MenuView: View {
     private var jobRows: some View {
         VStack(spacing: 8) {
             ForEach(model.queue.jobs) { job in
-                JobRow(job: job, confirm: showTitleWindow, cancel: { model.queue.cancel(job) },
+                JobRow(job: job, confirm: { showTitleWindow(job) }, cancel: { model.queue.cancel(job) },
                        retry: { model.queue.retryDelivery(job) }, ripAgain: { model.queue.ripAgain(job) })
             }
         }
@@ -115,8 +115,8 @@ struct MenuView: View {
         .buttonStyle(.borderless)
     }
 
-    private func showTitleWindow() {
-        TitleWindowPresenter.shared.show(model)
+    private func showTitleWindow(_ job: Job) {
+        TitleWindowPresenter.shared.show(model, job: job, replacing: true)
         NSApp.activate()
     }
 }
@@ -170,7 +170,7 @@ struct JobRow: View {
             if let earlier = job.earlierAttempt { return "Same disc as before: rip \(earlier.displayName) again?" }
             return "Waiting for you to confirm the title"
         case .needsTitlePick: return "Several titles fit: pick one"
-        case .waitingToRip: return job.waitingForSpace ?? "Waiting for the drive"
+        case .waitingToRip: return job.waitingForSpace ?? "Waiting for the other disc to finish ripping"
         case .waitingToProcess: return "Ripped; waiting to encode"
         case .waitingForLibrary(let reason): return reason
         case .done: return job.notes.last ?? (job.isDryRun ? "Dry run finished" : "Done")

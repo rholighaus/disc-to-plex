@@ -34,6 +34,9 @@ public struct JobServices: Sendable {
     public var destination: DestinationResolving
     /// Plex scan and Home Assistant; nil to skip both.
     public var library: LibraryNotifying?
+    /// Adds what needs the Keychain (TMDB, OpenSubtitles, Plex). Run once, off the main
+    /// thread, before the disc is read; nil when there is nothing to add.
+    public var complete: (@Sendable () async -> JobServices)?
 
     public init(reader: DiscReading, processor: FilmProcessing, lookup: TitleLookup?, performer: ActionPerformer, config: PipelineConfig,
                 destination: DestinationResolving? = nil, library: LibraryNotifying? = nil) {
@@ -91,7 +94,7 @@ public enum JobState: Sendable, Equatable {
 public final class Job: Identifiable {
     public let id = UUID()
     public let disc: DetectedDisc
-    public let services: JobServices
+    public internal(set) var services: JobServices
     public internal(set) var state: JobState = .reading
     public internal(set) var discInfo: DiscInfo?
     /// Ranked TMDB suggestions (best first); empty without a TMDB key.
@@ -139,6 +142,9 @@ public final class Job: Identifiable {
 @MainActor @Observable
 public final class JobQueue {
     public private(set) var jobs: [Job] = []
+    /// The job the title window shows. It stays until that job is dealt with, even when
+    /// another disc (in a second drive) becomes ready meanwhile; nil while the window is closed.
+    public private(set) var confirming: Job?
     /// Called when a job needs the user, finishes or fails (notifications).
     @ObservationIgnored public var onChange: ((Job) -> Void)?
 
@@ -188,6 +194,21 @@ public final class JobQueue {
         jobs.append(job)
         tasks[job.id] = Task { await self.read(job) }
         return job
+    }
+
+    /// The title window opens for `job`. A disc that just became ready doesn't push out the one
+    /// already shown; `replacing` does, for "Confirm…" in a job's row.
+    public func startConfirming(_ job: Job, replacing: Bool = false) {
+        guard job.state.needsUser, replacing || confirming == nil else { return }
+        confirming = job
+    }
+
+    /// The title window was closed; whatever it showed keeps waiting in the menu.
+    public func stopConfirming() { confirming = nil }
+
+    /// A disc that offers "Rip Again" in the menu doesn't ask by itself.
+    private var nextToConfirm: Job? {
+        jobs.first { $0.state.needsUser && !($0.state == .needsConfirmation && $0.earlierAttempt != nil) }
     }
 
     /// The user confirmed the film in the title window.
@@ -314,6 +335,12 @@ public final class JobQueue {
     // MARK: Stages
 
     private func read(_ job: Job) async {
+        if let complete = job.services.complete {
+            job.step = "Getting your keys from the Keychain"
+            let services = await complete()
+            guard job.state == .reading else { return }
+            job.services = services
+        }
         job.step = "Reading disc"
         do {
             let info = try await job.services.reader.info(job.disc.source, onProgress: progressSink(job))
@@ -404,7 +431,7 @@ public final class JobQueue {
             // The user just confirmed the film, so a sign-in window is fine here.
             let root = try await job.services.destination.root(allowUI: true)
             let existing = root.appending(path: job.services.config.settings.naming.moviePath(title: movie.title, year: movie.year, tmdbID: movie.id))
-            if FileManager.default.fileExists(atPath: existing.path) {
+            if await BackgroundWork.fileExists(existing) {
                 guard job.state == .ripping else { return }
                 set(job, .failed("Already in the library: \(existing.path)"))
                 return
@@ -489,6 +516,7 @@ public final class JobQueue {
         let services = job.services
         job.report = report
         job.notes += report.notes
+        job.warnings += report.warnings
         for (kind, reason) in report.missingSubtitles.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
             job.warnings.append("No \(kind.rawValue) subtitles: \(reason)")
         }
@@ -518,6 +546,7 @@ public final class JobQueue {
     private func set(_ job: Job, _ state: JobState) {
         job.state = state
         if state.isFinished { tasks[job.id] = nil }
+        if confirming === job, !state.needsUser { confirming = nextToConfirm }
         if state.isFinished || state.needsUser { onChange?(job) }
         if case .waitingForLibrary = state { onChange?(job) }
         if case .failed(let reason) = state, let library = job.services.library {

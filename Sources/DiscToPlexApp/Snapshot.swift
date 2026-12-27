@@ -32,6 +32,9 @@ enum Snapshot {
         model.queue.confirm(ripping, movie: ripping.matches[0].movie)
         try await until { ripping.state == .ripping && (ripping.progress ?? 0) > 0 }
 
+        model.queue.startConfirming(waiting)
+        model.refreshStatus()
+        try await until { model.destination != nil && model.hasTMDBKey != nil }
         try render(MenuView(model: model), to: folder.appending(path: "menu.png"))
         try await renderRecovery(temp: temp, secrets: secrets, to: folder.appending(path: "menu-recovery.png"))
         try render(TitleWindow(model: model), to: folder.appending(path: "title.png"))
