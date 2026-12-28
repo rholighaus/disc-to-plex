@@ -58,6 +58,16 @@ struct SeriesMigrationTests {
         #expect(await reason([plex(1, d + "x s01e01.mp4")], d + "x s01e01.mp4", more: [base + "1 - Name 1.mp4"]).contains("already a file"))
     }
 
+    /// Seen for real: one episode saved four times under different numbers.
+    @Test func copiesUnderOtherNumbersAreForReview() async {
+        let files = (1...3).map { "Sample The Series (2011)/x s01e0\($0).mp4" }
+        let episodes = (1...3).map { plex($0, files[$0 - 1]) }
+        let facts = await SeriesMigration.facts(for: episodes, serverFolder: "/TV", files: files, tmdb: FakeTMDB())
+        let rows = SeriesMigration.plan(episodes: episodes, facts: facts, serverFolder: "/TV", files: files, sizes: [files[0]: 5, files[1]: 7, files[2]: 7])
+        #expect(rows.map(\.status) == [.move, .review, .review])
+        #expect(rows[1].reason == "Exactly as large as x s01e03.mp4: probably the same episode")
+    }
+
     /// Plex passes over "Part 1"; the plan still suggests a name, for someone to confirm.
     @Test func unlistedFilesGetASuggestion() async throws {
         let rows = await plan([], ["Hills & Dales/Hills & Dales Part 1.mp4", "loose.mp4"])

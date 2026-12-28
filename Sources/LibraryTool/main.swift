@@ -88,9 +88,12 @@ func planSeries(_ args: [String]) async throws {
         return !path.split(separator: "/").contains { $0.hasPrefix(".") || $0.hasPrefix("@") || $0.hasPrefix("#") }
             && fm.fileExists(atPath: lib.mac.appending(path: path).path, isDirectory: &folder) && !folder.boolValue
     }
+    let sizes = Dictionary(uniqueKeysWithValues: files.map { file in
+        (file, ((try? fm.attributesOfItem(atPath: lib.mac.appending(path: file).path))?[.size] as? Int64) ?? 0)
+    })
     print("Reading the episodes' names from TMDB…")
     let facts = await SeriesMigration.facts(for: episodes, serverFolder: lib.server, files: files, tmdb: TMDBClient(credential: credential))
-    let rows = SeriesMigration.plan(episodes: episodes, facts: facts, serverFolder: lib.server, files: files)
+    let rows = SeriesMigration.plan(episodes: episodes, facts: facts, serverFolder: lib.server, files: files, sizes: sizes)
     try write(rows, series: true, args: args, summary: "\(episodes.count) episodes in Plex, \(files.count) files in \(lib.mac.path).")
 }
 

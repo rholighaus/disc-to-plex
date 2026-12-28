@@ -43,7 +43,12 @@ public enum SeriesMigration {
     /// - Parameters:
     ///   - serverFolder: the library folder as the server sees it (e.g. "/TV").
     ///   - files: paths of all files on the share, relative to the library folder.
-    public static func plan(episodes: [PlexEpisode], facts: SeriesFacts, serverFolder: String, files: [String]) -> [MigrationRow] {
+    ///   - sizes: their sizes in bytes, to notice one episode saved under several numbers.
+    public static func plan(episodes: [PlexEpisode], facts: SeriesFacts, serverFolder: String, files: [String],
+                            sizes: [String: Int64] = [:]) -> [MigrationRow] {
+        let known = sizes.map { (file: $0.key.precomposedStringWithCanonicalMapping, size: $0.value) }.filter { LibraryMatch.isVideo(name($0.file)) }
+        let bySize = Dictionary(grouping: known, by: \.size).mapValues { $0.map(\.file) }
+        let sameSize = bySize.filter { $0.key > 0 && $0.value.count > 1 }.values
         let files = Set(files.map(\.precomposedStringWithCanonicalMapping))
         let videos = files.filter { LibraryMatch.isVideo(name($0)) }
         let listed = byFile(episodes, serverFolder: serverFolder)
@@ -51,8 +56,13 @@ public enum SeriesMigration {
         var rows: [MigrationRow] = []
 
         for file in videos {
-            let (video, item) = row(for: file, listed: listed[file] ?? [], facts: facts)
+            var (video, item) = row(for: file, listed: listed[file] ?? [], facts: facts)
             guard video.target.lowercased() != file.lowercased() else { continue }     // already right
+            if let twins = sameSize.first(where: { $0.contains(file) }) {
+                let others = twins.filter { $0 != file }.map(name).sorted().joined(separator: ", ")
+                video.status = .review
+                video.reason = [video.reason, "Exactly as large as \(others): probably the same episode"].filter { !$0.isEmpty }.joined(separator: "; ")
+            }
             rows.append(video)
             // Subtitles and the like with the same name go along.
             let stem = (file as NSString).deletingPathExtension
