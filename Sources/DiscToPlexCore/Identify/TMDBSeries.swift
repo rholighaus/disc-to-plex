@@ -103,9 +103,14 @@ public struct SeriesIdentifier: Sendable {
 
     public func identify(_ query: SeriesQuery) async throws -> [SeriesMatch] {
         guard !query.title.isEmpty else { return [] }
+        var query = query
         var results = try await tmdb.searchSeries(name: query.title, year: query.yearHint)
         // The year on a disc is often the season's or the release's, not the first broadcast's.
         if results.isEmpty, query.yearHint != nil { results = try await tmdb.searchSeries(name: query.title, year: nil) }
+        if results.isEmpty, let shorter = query.titleWithoutTrailingNumber {
+            query.title = shorter
+            results = try await tmdb.searchSeries(name: shorter, year: nil)
+        }
         var detailed: [TMDBSeries] = []
         for match in Self.rank(results, query: query).prefix(detailsLimit) {
             detailed.append((try? await tmdb.seriesDetails(id: match.series.id)) ?? match.series)

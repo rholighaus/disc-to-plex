@@ -18,6 +18,13 @@ public struct SeriesQuery: Sendable, Equatable {
         self.disc = disc
         self.isClearlySeries = isClearlySeries
     }
+
+    /// "Automan 1" → "Automan": a lone number at the end may be the disc's or the season's,
+    /// or belong to the name ("Babylon 5"), so it is only dropped when the full title finds nothing.
+    public var titleWithoutTrailingNumber: String? {
+        guard let r = title.range(of: #"\s+\d{1,2}$"#, options: .regularExpression), r.lowerBound > title.startIndex else { return nil }
+        return String(title[..<r.lowerBound])
+    }
 }
 
 public enum SeriesLabel {

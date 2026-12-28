@@ -124,6 +124,19 @@ struct TMDBSeriesTests {
         #expect(british.first?.series.id == 2996)
     }
 
+    /// The label of a real disc was "Automan_1".
+    @Test func aTrailingNumberIsDroppedOnlyWhenNothingIsFound() async throws {
+        let q = try #require(SeriesLabel.query(volumeLabel: "Automan_1", discName: "Automan_1", currentYear: 2026))
+        #expect(q.title == "Automan 1" && q.titleWithoutTrailingNumber == "Automan")
+        let log = Log()
+        _ = try await SeriesIdentifier(tmdb: client(log, search: #"{"results":[]}"#)).identify(q)
+        #expect(log.all.map { URLComponents(url: $0, resolvingAgainstBaseURL: false)!.queryItems!.first { $0.name == "query" }!.value } == ["Automan 1", "Automan"])
+        let found = Log()
+        _ = try await SeriesIdentifier(tmdb: client(found)).identify(SeriesQuery(title: "Babylon 5"))
+        #expect(found.all.filter { $0.path.hasSuffix("search/tv") }.count == 1)
+        #expect(SeriesQuery(title: "24").titleWithoutTrailingNumber == nil)
+    }
+
     @Test func aWrongYearSearchesAgainAndNoTitleDoesNot() async throws {
         let log = Log()
         _ = try await SeriesIdentifier(tmdb: client(log, search: #"{"results":[]}"#)).identify(SeriesQuery(title: "The Office", yearHint: 2011))
