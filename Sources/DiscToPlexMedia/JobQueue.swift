@@ -445,6 +445,12 @@ public final class JobQueue {
         for other in jobs where other.sharesDisc(with: job) { cancel(other) }
     }
 
+    /// The first row of a disc's episodes. Safe for a job that has just left the list: a view
+    /// may still ask about it (an index would crash there).
+    public func isFirstOfDisc(_ job: Job) -> Bool {
+        jobs.first { $0.sharesDisc(with: job) } === job
+    }
+
     public func removeFinished() {
         jobs.removeAll { $0.state.isFinished }
     }

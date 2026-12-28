@@ -46,8 +46,8 @@ struct MenuView: View {
 
     private var jobRows: some View {
         VStack(spacing: 8) {
-            ForEach(Array(model.queue.jobs.enumerated()), id: \.element.id) { index, job in
-                if job.item?.isEpisode == true, index == 0 || !model.queue.jobs[index - 1].sharesDisc(with: job) { discHeader(job) }
+            ForEach(model.queue.jobs) { job in
+                if model.queue.isFirstOfDisc(job) { discHeader(job) }
                 JobRow(job: job, confirm: { showTitleWindow(job) }, cancel: { model.queue.cancel(job) },
                        retry: { model.queue.retryDelivery(job) }, ripAgain: { model.queue.ripAgain(job) })
             }

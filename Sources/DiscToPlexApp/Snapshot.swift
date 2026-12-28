@@ -66,6 +66,19 @@ enum Snapshot {
         let jobs = model.queue.confirm(job, series: job.seriesMatches[0].series, picks: picks)
         try await until { jobs.first?.state == .ripping && (jobs.first?.progress ?? 0) > 0 }
         try render(MenuView(model: model), to: folder.appending(path: "menu-series.png"))
+        // Rows that go while the menu is open, as with Clear Finished.
+        let menu = NSHostingView(rootView: MenuView(model: model))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = menu
+        try draw(menu, window: window, to: nil)
+        for step in [{ model.queue.cancel(jobs[1]) }, { model.queue.removeFinished() }, { model.queue.cancelDisc(jobs[0]) }, { model.queue.removeFinished() }] {
+            step()
+            try await Task.sleep(for: .milliseconds(150))
+            menu.layoutSubtreeIfNeeded()
+        }
+        guard model.queue.jobs.isEmpty else { throw CocoaError(.featureUnsupported) }
+        try draw(menu, window: window, to: folder.appending(path: "menu-cleared.png"))
     }
 
     /// The menu after a drive dropout (Rip Again) and an unreachable share (Retry Copy).

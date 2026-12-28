@@ -150,6 +150,15 @@ struct SeriesQueueTests {
         #expect(jobs.allSatisfy { $0.state == .cancelled } && reader.ripped == [0] && performer.ejects.isEmpty)
     }
 
+    @Test func theHeaderFollowsTheRowsThatAreLeft() async throws {
+        let jobs = try await confirmed()
+        #expect(jobs.map(queue.isFirstOfDisc) == [true, false, false])
+        reader.gate.open()
+        try await waitUntil { jobs.allSatisfy(\.state.isFinished) && !queue.isBusy }
+        queue.removeFinished()
+        #expect(queue.jobs.isEmpty && jobs.map(queue.isFirstOfDisc) == [false, false, false])
+    }
+
     @Test func withoutATVAddressNothingStarts() async throws {
         let q = JobQueue { [queue] in _ = queue; return JobServices(reader: SteppedReader(), processor: InstantProcessor(), lookup: nil, performer: DryRunPerformer(),
             config: PipelineConfig(settings: testSettings(), destinationRoot: root, workingFolder: root)) }
