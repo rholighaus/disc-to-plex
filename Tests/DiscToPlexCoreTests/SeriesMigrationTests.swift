@@ -37,6 +37,7 @@ struct SeriesMigrationTests {
     @Test func whatIsRightStays() async {
         let f = base + "1 - Name 1.mkv"
         #expect(await plan([plex(1, f)], [f, base + "1 - Name 1.en.srt"]).isEmpty)
+        #expect(SeriesMigration.unlisted([f, "new.mkv", "new.en.srt"], episodes: [plex(1, f)], serverFolder: "/TV") == ["new.mkv"])
     }
 
     @Test func doubtsAreForReview() async {

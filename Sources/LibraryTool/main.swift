@@ -95,6 +95,7 @@ func planSeries(_ args: [String]) async throws {
     let facts = await SeriesMigration.facts(for: episodes, serverFolder: lib.server, files: files, tmdb: TMDBClient(credential: credential))
     let rows = SeriesMigration.plan(episodes: episodes, facts: facts, serverFolder: lib.server, files: files, sizes: sizes)
     try write(rows, series: true, args: args, summary: "\(episodes.count) episodes in Plex, \(files.count) files in \(lib.mac.path).")
+    for file in SeriesMigration.unlisted(files, episodes: episodes, serverFolder: lib.server) { print("Not in Plex (yet): \(file)") }
 }
 
 func write(_ rows: [MigrationRow], series: Bool, args: [String], summary: String) throws {

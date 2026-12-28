@@ -178,6 +178,12 @@ public enum SeriesMigration {
         return facts
     }
 
+    /// Videos on the share that Plex doesn't know under their present path (yet).
+    public static func unlisted(_ files: [String], episodes: [PlexEpisode], serverFolder: String) -> [String] {
+        let listed = byFile(episodes, serverFolder: serverFolder)
+        return files.map(\.precomposedStringWithCanonicalMapping).filter { LibraryMatch.isVideo(name($0)) && listed[$0] == nil }.sorted()
+    }
+
     /// Plex's episodes by their files' paths relative to the library folder.
     private static func byFile(_ episodes: [PlexEpisode], serverFolder: String) -> [String: [PlexEpisode]] {
         var root = serverFolder.precomposedStringWithCanonicalMapping.replacingOccurrences(of: "\\", with: "/")
