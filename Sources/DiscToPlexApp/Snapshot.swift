@@ -38,6 +38,9 @@ enum Snapshot {
         try render(MenuView(model: model), to: folder.appending(path: "menu.png"))
         try await renderRecovery(temp: temp, secrets: secrets, to: folder.appending(path: "menu-recovery.png"))
         try render(TitleWindow(model: model), to: folder.appending(path: "title.png"))
+        let film = waiting.matches[0].movie
+        try await sampleVideo(at: config.destinationRoot.appending(path: "Movies/\(LibraryItem.film(film).baseName)/\(LibraryItem.film(film).baseName).mp4"))
+        try await renderAfterLoading(TitleWindow(model: model), to: folder.appending(path: "title-in-library.png"))
         try await renderSeries(temp: temp, secrets: secrets, to: folder)
         try render(TitlePicker(job: waiting, titles: SampleReader.titles, pick: { _ in }), to: folder.appending(path: "title-picker.png"))
         try render(GeneralSettings(model: model).frame(width: 560), to: folder.appending(path: "settings-general.png"))
@@ -62,6 +65,11 @@ enum Snapshot {
         try await until { job.state == .needsConfirmation }
         model.queue.startConfirming(job)
         try await renderAfterLoading(TitleWindow(model: model), to: folder.appending(path: "series.png"))
+        for name in ["s01e01 - Pilot.mkv", "s01e03 - Night Shift.mp4"] {
+            try await sampleVideo(at: config.destinationRoot.appending(path: "TV Shows/Sample Series (1983) {tmdb-201}/Season 01/Sample Series (1983) - \(name)"))
+        }
+        try await renderAfterLoading(TitleWindow(model: model), to: folder.appending(path: "series-in-library.png"))
+        try FileManager.default.removeItem(at: config.destinationRoot)   // or the next picture shows skipped episodes
         let picks = EpisodePlan(titles: SampleSeriesReader.titles).picks(in: SampleSeriesLookup.episodes)
         let jobs = model.queue.confirm(job, series: job.seriesMatches[0].series, picks: picks)
         try await until { jobs.first?.state == .ripping && (jobs.first?.progress ?? 0) > 0 }
@@ -110,6 +118,14 @@ enum Snapshot {
     static func until(_ condition: () -> Bool) async throws {
         for _ in 0..<500 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
         guard condition() else { throw CocoaError(.featureUnsupported) }
+    }
+
+    /// A two-second test picture, for windows that show what the library has.
+    static func sampleVideo(at url: URL) async throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        _ = try await SystemProcessRunner().runChecked(ToolLocator().locate(.ffmpeg), arguments: [
+            "-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=25", "-f", "lavfi", "-i", "sine", "-t", "2",
+            "-c:v", "hevc_videotoolbox", "-c:a", "aac", "-ac", "2", url.path])
     }
 
     /// For views that load their content with `.task`: on screen for a moment first.

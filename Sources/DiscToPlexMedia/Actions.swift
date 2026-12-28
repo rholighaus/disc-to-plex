@@ -13,6 +13,9 @@ public enum Action: Sendable, Equatable, CustomStringConvertible {
     case createDirectory(URL)
     /// Copy without ever overwriting: written to `<dest>.partial`, then renamed.
     case copy(from: URL, to: URL)
+    /// The same, but for a file the user chose to replace: `old`, at `to` or under another name.
+    /// It goes only once the new one is there in full, and comes back if the swap fails.
+    case replace(from: URL, to: URL, old: URL)
     case move(from: URL, to: URL)
     /// Delete a file or folder (temp files only; never inside the destination).
     case remove(URL)
@@ -29,6 +32,7 @@ public enum Action: Sendable, Equatable, CustomStringConvertible {
             return "run \(tool.rawValue) \(shown)" + (writes.isEmpty ? "" : "  → writes " + writes.map(\.path).joined(separator: ", "))
         case .createDirectory(let url): return "mkdir \(url.path)"
         case .copy(let from, let to): return "copy \(from.path) → \(to.path)"
+        case .replace(let from, let to, let old): return "copy \(from.path) → \(to.path), then remove the old \(old.path)"
         case .move(let from, let to): return "move \(from.path) → \(to.path)"
         case .remove(let url): return "remove \(url.path)"
         case .writeFile(let url, let data): return "write \(url.path) (\(data.count) bytes)"
@@ -80,7 +84,8 @@ public struct DryRunPerformer: ActionPerformer {
 /// Does the real thing, and records it.
 ///
 /// Safety rails: deletes are only allowed inside `removableRoots` (the working
-/// folder), and copies never overwrite an existing file.
+/// folder), and copies never overwrite an existing file. Only `.replace`, which needs the
+/// user's choice for that very film or episode, removes the one file it takes the place of.
 public struct LivePerformer: ActionPerformer {
     public let log: ActionLog
     let runner: ProcessRunning
@@ -119,16 +124,34 @@ public struct LivePerformer: ActionPerformer {
 
         case .copy(let from, let to):
             guard !fm.fileExists(atPath: to.path) else { throw ActionError.destinationExists(to) }
-            try Task.checkCancellation()
-            let partial = to.appendingPathExtension("partial")
-            if fm.fileExists(atPath: partial.path) { try fm.removeItem(at: partial) }   // our own leftover
-            try fm.copyItem(at: from, to: partial)
-            // Copying a file can't be interrupted, but a cancelled one never gets its final name.
-            if Task.isCancelled {
-                try? fm.removeItem(at: partial)
-                throw CancellationError()
+            try fm.moveItem(at: try copyInFull(from, nextTo: to), to: to)
+
+        case .replace(let from, let to, let replaced):
+            guard replaced.standardizedFileURL.path == to.standardizedFileURL.path else {
+                // Another name: nothing to swap. A finished copy from an earlier try is kept.
+                if fm.fileExists(atPath: to.path) {
+                    guard isFinishedCopy(from, at: to) else { throw ActionError.destinationExists(to) }
+                } else {
+                    try fm.moveItem(at: try copyInFull(from, nextTo: to), to: to)
+                }
+                if fm.fileExists(atPath: replaced.path) { try fm.removeItem(at: replaced) }
+                return
             }
-            try fm.moveItem(at: partial, to: to)
+            let old = to.appendingPathExtension("replaced")
+            if fm.fileExists(atPath: old.path) {
+                // An earlier swap was cut off: before the new file came, the old one goes back.
+                if fm.fileExists(atPath: to.path) { try fm.removeItem(at: old) } else { try fm.moveItem(at: old, to: to) }
+            }
+            if fm.fileExists(atPath: to.path), isFinishedCopy(from, at: to) { return }
+            let new = try copyInFull(from, nextTo: to)
+            guard fm.fileExists(atPath: to.path) else { try fm.moveItem(at: new, to: to); return }
+            // Two renames rather than one over the old file: that works on every share.
+            try fm.moveItem(at: to, to: old)
+            do { try fm.moveItem(at: new, to: to) } catch {
+                try? fm.moveItem(at: old, to: to)
+                throw error
+            }
+            try? fm.removeItem(at: old)   // the new file is in place, so no reason to fail
 
         case .move(let from, let to):
             guard !fm.fileExists(atPath: to.path) else { throw ActionError.destinationExists(to) }
@@ -153,5 +176,33 @@ public struct LivePerformer: ActionPerformer {
             guard Self.isOpticalDisc(device) else { throw ActionError.refusedNotOpticalDisc(device) }
             _ = try await runner.runChecked(URL(fileURLWithPath: "/usr/sbin/diskutil"), arguments: ["eject", device])
         }
+    }
+
+    /// Same size, and for small files (subtitles) the same content.
+    private func isFinishedCopy(_ file: URL, at dest: URL) -> Bool {
+        let fm = FileManager.default
+        guard let a = try? fm.attributesOfItem(atPath: file.path)[.size] as? Int,
+              let b = try? fm.attributesOfItem(atPath: dest.path)[.size] as? Int, a == b else { return false }
+        return a > 10_000_000 || fm.contentsEqual(atPath: file.path, andPath: dest.path)
+    }
+
+    /// Copies to `<dest>.partial` and returns that. A cancelled copy never gets its final name
+    /// (copying itself can't be interrupted), nor does one that isn't complete.
+    private func copyInFull(_ from: URL, nextTo dest: URL) throws -> URL {
+        let fm = FileManager.default
+        try Task.checkCancellation()
+        let partial = dest.appendingPathExtension("partial")
+        if fm.fileExists(atPath: partial.path) { try fm.removeItem(at: partial) }   // our own leftover
+        try fm.copyItem(at: from, to: partial)
+        if Task.isCancelled {
+            try? fm.removeItem(at: partial)
+            throw CancellationError()
+        }
+        let sizes = try [from, partial].map { try fm.attributesOfItem(atPath: $0.path)[.size] as? Int }
+        guard sizes[0] == sizes[1] else {
+            try? fm.removeItem(at: partial)
+            throw CocoaError(.fileWriteUnknown)
+        }
+        return partial
     }
 }

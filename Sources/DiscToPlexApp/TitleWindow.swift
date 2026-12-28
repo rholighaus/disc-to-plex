@@ -36,6 +36,9 @@ struct MovieConfirmation: View {
     @State private var query = ""
     @State private var searching = false
     @State private var searchError: String?
+    /// What the library has, by film; nil until the check is through or when it can't be reached.
+    @State private var library: [String: [LibraryCopy]]?
+    @State private var unreachable = false
     @FocusState private var searchFocused: Bool
 
     private var matches: [TitleMatch] { job.matches }
@@ -69,13 +72,16 @@ struct MovieConfirmation: View {
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: 12) {
                         ForEach(Array(matches.prefix(6).enumerated()), id: \.element.movie.id) { index, match in
-                            PosterCard(match: match, discMinutes: discMinutes, selected: index == current)
-                                .onTapGesture(count: 2) { confirm(index) }
+                            PosterCard(match: match, discMinutes: discMinutes, selected: index == current,
+                                       inLibrary: !(library?[LibraryItem.film(match.movie).id] ?? []).isEmpty)
+                                .onTapGesture(count: 2) { if copies(of: index).isEmpty { confirm(index) } else { selection = index } }
                                 .onTapGesture { selection = index; searchFocused = false }
                         }
                     }
                     .padding(.vertical, 4)
                 }
+                if !currentCopies.isEmpty { InLibraryBox(copies: currentCopies, offer: offer) }
+                else if unreachable { LibraryUnreachableNote() }
             }
 
             HStack {
@@ -85,14 +91,38 @@ struct MovieConfirmation: View {
                     .keyboardShortcut(.cancelAction)
                 // Return belongs to the search field while it has the cursor (the window
                 // opens with it there), so Confirm drops its shortcut then, but stays clickable.
-                Button("Confirm") { confirm(current) }
-                    .keyboardShortcut(searchFocused ? nil : .defaultAction)
-                    .disabled(matches.isEmpty)
+                if currentCopies.isEmpty {
+                    Button("Confirm") { confirm(current) }
+                        .keyboardShortcut(searchFocused ? nil : .defaultAction)
+                        .disabled(matches.isEmpty)
+                } else {
+                    // Not on Return: a film that is already there needs a deliberate click.
+                    ForEach(film(current).choices(for: currentCopies, settings: job.services.config.settings).filter { $0 != .skip }, id: \.self) { choice in
+                        Button(choice == .keepBoth ? "Keep Both" : "Replace") { confirm(current, existing: choice) }
+                    }
+                }
             }
         }
         .padding(20)
         .frame(width: 720)
         .onAppear(perform: start)
+        .task(id: matches.prefix(6).map(\.movie.id)) {
+            library = nil
+            unreachable = false
+            let found = await job.services.libraryCopies(of: matches.prefix(6).map { .film($0.movie) })
+            guard !Task.isCancelled else { return }
+            library = found
+            unreachable = found == nil
+        }
+    }
+
+    private func film(_ index: Int) -> LibraryItem { .film(matches[index].movie) }
+    private func copies(of index: Int) -> [LibraryCopy] { matches.indices.contains(index) ? library?[film(index).id] ?? [] : [] }
+    private var currentCopies: [LibraryCopy] { copies(of: current) }
+
+    /// The longest title stands for the film, whichever one is ripped in the end.
+    private var offer: DiscOffer? {
+        job.discInfo?.titles.max { $0.durationSeconds < $1.durationSeconds }.map { DiscOffer(kind: job.discInfo?.kind ?? job.disc.kind, title: $0) }
     }
 
     /// A meaningless label leaves the box empty and ready to type in.
@@ -130,9 +160,42 @@ struct MovieConfirmation: View {
         }
     }
 
-    private func confirm(_ index: Int) {
+    private func confirm(_ index: Int, existing: ExistingChoice = .skip) {
         guard matches.indices.contains(index) else { return }
-        model.queue.confirm(job, movie: matches[index].movie)
+        model.queue.confirm(job, movie: matches[index].movie, existing: existing)
+    }
+}
+
+/// What the library has next to what the disc offers, so the user can tell whether a new rip is worth it.
+struct InLibraryBox: View {
+    let copies: [LibraryCopy]
+    let offer: DiscOffer?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("Already in your library", systemImage: "checkmark.circle.fill").font(.callout.bold())
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 3) {
+                ForEach(copies, id: \.path) { copy in
+                    GridRow { Text("Your file").foregroundStyle(.secondary); Text(copy.summary) }
+                    if copies.count > 1 { GridRow { Text(""); Text(copy.fileName).foregroundStyle(.secondary) } }
+                }
+                if let offer {
+                    GridRow { Text("This disc").foregroundStyle(.secondary); Text(offer.summary) }
+                    if copies.count == 1, let verdict = offer.verdict(against: copies[0]) { GridRow { Text(""); Text(verdict).bold() } }
+                }
+            }
+            .font(.callout)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+struct LibraryUnreachableNote: View {
+    var body: some View {
+        Text("Your library can't be reached right now. It is checked again before ripping, and anything already there is skipped.")
+            .font(.caption).foregroundStyle(.secondary)
     }
 }
 
@@ -140,6 +203,7 @@ struct PosterCard: View {
     let match: TitleMatch
     let discMinutes: Int?
     let selected: Bool
+    var inLibrary = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -153,6 +217,7 @@ struct PosterCard: View {
 
             Text(match.movie.title).font(.callout.bold()).lineLimit(2)
             Text(details).font(.caption).foregroundStyle(runtimeFits ? Color.secondary : Color.orange)
+            if inLibrary { Label("In your library", systemImage: "checkmark.circle.fill").font(.caption) }
         }
         .frame(width: 120)
         .padding(6)

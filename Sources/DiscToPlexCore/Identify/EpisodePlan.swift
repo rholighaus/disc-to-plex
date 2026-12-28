@@ -14,6 +14,9 @@ public struct EpisodePlan: Sendable, Equatable {
 
     public private(set) var rows: [Row]
     public private(set) var first: Int
+    /// What the library already has, by episode number.
+    public private(set) var inLibrary: [Int: [LibraryCopy]] = [:]
+    private var choices: [Int: ExistingChoice] = [:]
 
     public init(titles: [DiscTitle], first: Int = 1) {
         rows = EpisodeFinder.sort(titles).map { Row(title: $0.title, role: $0.role, included: $0.role == .episode, number: 0) }
@@ -30,6 +33,21 @@ public struct EpisodePlan: Sendable, Equatable {
         guard let i = rows.firstIndex(where: { $0.id == id }) else { return }
         rows[i].included = included
         renumber()
+    }
+
+    /// Forgets earlier choices: they were for another season or library.
+    public mutating func setInLibrary(_ copies: [Int: [LibraryCopy]]) {
+        inLibrary = copies
+        choices = [:]
+    }
+
+    /// For an episode the library already has; skipped unless the user wants otherwise.
+    public func choice(for number: Int) -> ExistingChoice { choices[number] ?? .skip }
+
+    public mutating func choose(_ choice: ExistingChoice, for number: Int) { choices[number] = choice }
+
+    private func isRipped(_ row: Row) -> Bool {
+        row.included && (inLibrary[row.number]?.isEmpty ?? true || choice(for: row.number) != .skip)
     }
 
     /// Changes one episode only.
@@ -54,14 +72,15 @@ public struct EpisodePlan: Sendable, Equatable {
         if let missing = numbers.first(where: { n in !season.contains { $0.episodeNumber == n } }) {
             return "TMDB has no episode \(missing) in this season."
         }
+        if !rows.contains(where: isRipped) { return "You already have these episodes." }
         return nil
     }
 
     /// In disc order; empty while there is a problem.
     public func picks(in season: [TMDBEpisode]) -> [EpisodePick] {
         guard problem(in: season) == nil else { return [] }
-        return rows.filter(\.included).compactMap { row in
-            season.first { $0.episodeNumber == row.number }.map { EpisodePick(title: row.title, episode: $0) }
+        return rows.filter(isRipped).compactMap { row in
+            season.first { $0.episodeNumber == row.number }.map { EpisodePick(title: row.title, episode: $0, existing: choice(for: row.number)) }
         }
     }
 
@@ -76,9 +95,11 @@ public struct EpisodePlan: Sendable, Equatable {
 public struct EpisodePick: Sendable, Equatable {
     public var title: DiscTitle
     public var episode: TMDBEpisode
-    public init(title: DiscTitle, episode: TMDBEpisode) {
+    public var existing: ExistingChoice
+    public init(title: DiscTitle, episode: TMDBEpisode, existing: ExistingChoice = .skip) {
         self.title = title
         self.episode = episode
+        self.existing = existing
     }
 }
 

@@ -46,7 +46,7 @@ public struct AudioPlan: Sendable, Equatable {
     public var title: String
 }
 
-public enum SubtitleKind: String, Sendable, Equatable, Codable {
+public enum SubtitleKind: String, Sendable, Equatable, Codable, CaseIterable {
     case regular, sdh, forced
 }
 

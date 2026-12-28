@@ -115,8 +115,44 @@ struct SeriesQueueTests {
         reader.gate.open()
         let jobs = try await confirmed()
         try await waitUntil { jobs.allSatisfy(\.state.isFinished) && !queue.isBusy }
-        #expect(jobs[0].state == .skipped("Already in the library") && reader.ripped == [1, 2])
+        #expect(jobs[0].state == .skipped("Already in the library: Show (1983) - s01e01 - E1.mkv") && reader.ripped == [1, 2])
         #expect(library.failed.isEmpty && performer.ejects.count == 1)
+    }
+
+    /// Seen in the window: the first one is left out, the second replaced.
+    @Test func theChoiceReachesTheRip() async throws {
+        let season = root.appending(path: "tv/TV Shows/Show (1983) {tmdb-55}/Season 01")
+        try FileManager.default.createDirectory(at: season, withIntermediateDirectories: true)
+        for n in 1...2 { try Data([1]).write(to: season.appending(path: "Show S01E0\(n).mp4")) }
+        reader.gate.open()
+        let job = queue.add(disc)
+        try await waitUntil { job.state == .needsConfirmation }
+        let items = FakeSeriesLookup.season.map { LibraryItem.episode(FakeSeriesLookup.series, $0) }
+        let there = try #require(await job.services.libraryCopies(of: items))
+        #expect(there.count == 2)
+        var plan = EpisodePlan(titles: reader.titles)
+        plan.setInLibrary([1: there[items[0].id]!, 2: there[items[1].id]!])
+        let old = "TV Shows/Show (1983) {tmdb-55}/Season 01/Show S01E02.mp4"
+        plan.choose(.replace(old), for: 2)
+        let picks = plan.picks(in: FakeSeriesLookup.season)
+        #expect(picks.map(\.episode.episodeNumber) == [2, 3] && picks.map(\.existing) == [.replace(old), .skip])
+        let jobs = queue.confirm(job, series: FakeSeriesLookup.series, picks: picks)
+        try await waitUntil { jobs.allSatisfy(\.state.isFinished) && !queue.isBusy }
+        #expect(jobs.allSatisfy { $0.state == .done } && reader.ripped == [1, 2])
+    }
+
+    /// The file named in the window has gone and another one came: skipped, not replaced.
+    @Test func aChoiceThatNoLongerFitsIsNotUsed() async throws {
+        let season = root.appending(path: "tv/TV Shows/Show (1983)/Season 01")
+        try FileManager.default.createDirectory(at: season, withIntermediateDirectories: true)
+        try Data([1]).write(to: season.appending(path: "s01e01 new.mkv"))
+        reader.gate.open()
+        let job = queue.add(disc)
+        try await waitUntil { job.state == .needsConfirmation }
+        let jobs = queue.confirm(job, series: FakeSeriesLookup.series, picks: [
+            EpisodePick(title: reader.titles[0], episode: FakeSeriesLookup.season[0], existing: .replace("TV Shows/Show (1983)/Season 01/s01e01 old.mkv"))])
+        try await waitUntil { jobs.allSatisfy(\.state.isFinished) && !queue.isBusy }
+        #expect(jobs[0].state == .skipped("Already in the library: s01e01 new.mkv") && reader.ripped.isEmpty)
     }
 
     /// The drive drops off in the second rip; the same disc comes back.

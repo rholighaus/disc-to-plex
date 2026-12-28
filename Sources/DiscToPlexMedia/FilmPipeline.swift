@@ -6,6 +6,8 @@ public struct FilmJob: Sendable {
     public var rippedFile: URL
     public var item: LibraryItem
     public var discKind: DiscKind
+    /// What the user chose for a version already in the library.
+    public var existing: ExistingChoice = .skip
 
     public init(rippedFile: URL, item: LibraryItem, discKind: DiscKind) {
         self.rippedFile = rippedFile
@@ -46,6 +48,7 @@ public struct PreparedFilm: Sendable {
     public var scanType: ScanType?
     public var notes: [String]
     public var settings: Settings
+    public var existing: ExistingChoice = .skip
 
     public init(item: LibraryItem, jobFolder: URL, encoded: URL, subtitles: [SubtitleKind: URL], missingSubtitles: [SubtitleKind: String],
                 plan: MediaPlan, scanType: ScanType?, notes: [String], settings: Settings) {
@@ -132,7 +135,7 @@ public struct FilmPipeline: Sendable {
 
         // Fail before hours of encoding if the film is already there.
         let videoPath = config.destinationRoot.appending(path: job.item.videoPath(settings))
-        if FileManager.default.fileExists(atPath: videoPath.path) {
+        if job.existing != .replace(job.item.videoPath(settings)), FileManager.default.fileExists(atPath: videoPath.path) {
             throw PipelineError.alreadyInLibrary(videoPath)
         }
 
@@ -227,8 +230,9 @@ public struct FilmPipeline: Sendable {
             }
         }
 
-        let prepared = PreparedFilm(item: job.item, jobFolder: jobFolder, encoded: encoded, subtitles: produced,
+        var prepared = PreparedFilm(item: job.item, jobFolder: jobFolder, encoded: encoded, subtitles: produced,
                                     missingSubtitles: missing, plan: plan, scanType: scanType, notes: notes, settings: settings)
+        prepared.existing = job.existing
 
         // 6. Find the library again: the share may have gone during the encode.
         try Task.checkCancellation()
@@ -259,19 +263,33 @@ public struct FilmPipeline: Sendable {
                 throw DestinationError.missingFolder(root.path)
             }
             try await performer.perform(.createDirectory(videoPath.deletingLastPathComponent()))
-            try await copyUnlessDone(prepared.encoded, to: videoPath)
+            var replacing = false
+            if case .replace(let old) = prepared.existing {
+                replacing = true
+                try await performer.perform(.replace(from: prepared.encoded, to: videoPath, old: root.appending(path: old)))
+            } else {
+                try await copyUnlessDone(prepared.encoded, to: videoPath)
+            }
             // Unstructured, so a cancel now doesn't leave the film without its subtitles.
-            (subtitlePaths, warnings) = try await Task {
+            (subtitlePaths, warnings) = try await Task { [replacing] in
                 var paths: [SubtitleKind: URL] = [:]
                 var warnings: [String] = []
                 for (kind, file) in prepared.subtitles.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
                     let dest = root.appending(path: item.subtitlePath(prepared.settings, language: .english, kind: kind))
                     do {
-                        try await copyUnlessDone(file, to: dest)
+                        if replacing { try await performer.perform(.replace(from: file, to: dest, old: dest)) }
+                        else { try await copyUnlessDone(file, to: dest) }
                         paths[kind] = dest
                     } catch ActionError.destinationExists {
                         // The film itself is in place, so this is no reason to call it failed.
                         warnings.append("Kept the \(kind.rawValue) subtitles that were already in the library, not this disc's: \(dest.lastPathComponent)")
+                    }
+                }
+                // Made for the old file; they may not fit the new one, but aren't the app's to delete.
+                for kind in SubtitleKind.allCases where replacing && prepared.subtitles[kind] == nil {
+                    let old = root.appending(path: item.subtitlePath(prepared.settings, language: .english, kind: kind))
+                    if FileManager.default.fileExists(atPath: old.path) {
+                        warnings.append("The \(kind.rawValue) subtitles are still the ones from the old file: \(old.lastPathComponent)")
                     }
                 }
                 return (paths, warnings)

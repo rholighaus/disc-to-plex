@@ -232,11 +232,9 @@ struct JobQueueLibraryTests {
         try await waitUntil { job.state == .needsConfirmation }
         q.confirm(job, movie: film)
         try await waitUntil { job.state.isFinished }
-        guard case .failed(let reason) = job.state else { Issue.record("expected failure"); return }
+        guard case .skipped(let reason) = job.state else { Issue.record("expected it to be skipped"); return }
         #expect(reason.hasPrefix("Already in the library"))
-        #expect(job.rippedFile == nil)
-        try await waitUntil { job.notes.contains("webhook sent") }
-        #expect(library.failed.count == 1)
+        #expect(job.rippedFile == nil && library.failed.isEmpty)      // nothing failed
     }
 
     @Test func unreachableLibraryFailsBeforeTheRip() async throws {

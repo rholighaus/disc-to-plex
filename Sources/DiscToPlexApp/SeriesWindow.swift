@@ -38,6 +38,7 @@ struct SeriesConfirmation: View {
     @State private var season: Int?
     @State private var episodes: [TMDBEpisode] = []
     @State private var plan: EpisodePlan
+    @State private var unreachable = false
     @FocusState private var searchFocused: Bool
 
     init(model: AppModel, job: Job) {
@@ -80,6 +81,7 @@ struct SeriesConfirmation: View {
                 }
                 numbers
                 table
+                if unreachable { LibraryUnreachableNote() }
             }
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
             if !hasAddress {
@@ -103,9 +105,12 @@ struct SeriesConfirmation: View {
         .onAppear(perform: start)
         .task(id: Choice(series: series?.id, season: season)) { await loadEpisodes() }
         .task(id: model.settings.tvDestination) { await takeUpAddress() }
+        .task(id: LibraryQuestion(series: series?.id, episodes: episodes.map(\.id), address: (job.services.tvDestination as? Destination)?.settings)) { await checkLibrary() }
     }
 
     private struct Choice: Equatable { var series: Int?; var season: Int? }
+
+    private struct LibraryQuestion: Equatable { var series: Int?; var episodes: [Int]; var address: AppSettings.Destination? }
 
     private var picks: [EpisodePick] { plan.picks(in: episodes) }
 
@@ -136,18 +141,53 @@ struct SeriesConfirmation: View {
                                 if !episodes.contains(where: { $0.episodeNumber == row.number }) { Text("\(row.number) · not on TMDB").tag(row.number) }
                                 ForEach(episodes) { Text(label($0)).tag($0.episodeNumber) }
                             }
-                            .labelsHidden().frame(width: 380)
+                            .labelsHidden().frame(width: 300)
+                            if let copies = plan.inLibrary[row.number], !copies.isEmpty { choicePicker(row, copies) }
                         } else {
                             Text(note(row.role)).font(.caption).foregroundStyle(row.role == .possibleEpisode ? .orange : .secondary)
                         }
                     }
+                    if row.included, let copies = plan.inLibrary[row.number], !copies.isEmpty { comparison(row, copies) }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(10)
         }
-        .frame(height: min(CGFloat(plan.rows.count) * 28 + 20, 300))
+        .frame(height: min(CGFloat(plan.rows.count) * 28 + CGFloat(knownRows) * 40 + 20, 340))
         .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var knownRows: Int { plan.rows.filter { $0.included && !(plan.inLibrary[$0.number] ?? []).isEmpty }.count }
+
+    private func item(_ number: Int) -> LibraryItem? {
+        guard let series, let episode = episodes.first(where: { $0.episodeNumber == number }) else { return nil }
+        return .episode(series, episode)
+    }
+
+    private func choicePicker(_ row: EpisodePlan.Row, _ copies: [LibraryCopy]) -> some View {
+        Picker("Already in your library", selection: Binding(get: { plan.choice(for: row.number) }, set: { plan.choose($0, for: row.number) })) {
+            ForEach(item(row.number)?.choices(for: copies, settings: job.services.config.settings) ?? [.skip], id: \.self) { choice in
+                switch choice {
+                case .skip: Text("Skip, have it").tag(choice)
+                case .replace: Text("Replace").tag(choice)
+                case .keepBoth: Text("Keep both").tag(choice)
+                }
+            }
+        }
+        .labelsHidden().frame(width: 130)
+    }
+
+    private func comparison(_ row: EpisodePlan.Row, _ copies: [LibraryCopy]) -> some View {
+        let offer = DiscOffer(kind: job.discInfo?.kind ?? job.disc.kind, title: row.title)
+        return GridRow {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Your file: " + copies.map(\.summary).joined(separator: "; "))
+                Text("This disc: \(offer.summary)." + (copies.count == 1 ? offer.verdict(against: copies[0]).map { " \($0)" } ?? "" : ""))
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            .padding(.leading, 28).padding(.bottom, 4)
+            .gridCellColumns(5)
+        }
     }
 
     private func label(_ e: TMDBEpisode) -> String {
@@ -210,6 +250,20 @@ struct SeriesConfirmation: View {
         } catch {
             if !Task.isCancelled { self.error = "Could not load the episodes: \(error)" }
         }
+    }
+
+    /// Which of the season's episodes are already there, and how good those files are.
+    private func checkLibrary() async {
+        plan.setInLibrary([:])
+        unreachable = false
+        guard hasAddress, let series, !episodes.isEmpty else { return }
+        let items = episodes.map { LibraryItem.episode(series, $0) }
+        let found = await job.services.libraryCopies(of: items)
+        guard !Task.isCancelled else { return }
+        unreachable = found == nil
+        var byNumber: [Int: [LibraryCopy]] = [:]
+        for (episode, item) in zip(episodes, items) { byNumber[episode.episodeNumber] = found?[item.id] }
+        plan.setInLibrary(byNumber)
     }
 
     /// The address may be entered while the disc waits; the pause lets the user finish typing.

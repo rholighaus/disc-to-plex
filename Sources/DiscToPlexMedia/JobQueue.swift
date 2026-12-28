@@ -82,7 +82,7 @@ public enum JobState: Sendable, Equatable {
     /// Encoded, but the library couldn't be reached; the files wait for "Retry copy".
     case waitingForLibrary(String)
     case done
-    /// Nothing to do: the episode is already in the library.
+    /// Nothing to do: the film or episode is already in the library.
     case skipped(String)
     case failed(String)
     case cancelled
@@ -120,6 +120,8 @@ public final class Job: Identifiable {
     public internal(set) var matches: [TitleMatch] = []
     /// The confirmed film or episode.
     public internal(set) var item: LibraryItem?
+    /// What the user chose for a version already in the library.
+    public internal(set) var existing: ExistingChoice = .skip
     /// What the label says when read as a TV disc's, and TMDB's suggestions for it.
     public internal(set) var seriesQuery: SeriesQuery?
     public internal(set) var seriesMatches: [SeriesMatch] = []
@@ -250,9 +252,10 @@ public final class JobQueue {
     }
 
     /// The user confirmed the film in the title window.
-    public func confirm(_ job: Job, movie: TMDBMovie) {
+    public func confirm(_ job: Job, movie: TMDBMovie, existing: ExistingChoice = .skip) {
         guard job.state == .needsConfirmation, let info = job.discInfo else { return }
         job.item = .film(movie)
+        job.existing = existing
         switch MainTitleSelector.select(from: info.titles, tmdbRuntimeMinutes: movie.runtime) {
         case .selected(let title, let reason):
             job.title = title
@@ -271,19 +274,20 @@ public final class JobQueue {
     @discardableResult
     public func confirm(_ job: Job, series: TMDBSeries, picks: [EpisodePick]) -> [Job] {
         guard job.state == .needsConfirmation, !picks.isEmpty, job.services.tvDestination != nil else { return [] }
-        return replace(job, with: picks.map { (.episode(series, $0.episode), $0.title) })
+        return replace(job, with: picks.map { (.episode(series, $0.episode), $0.title, $0.existing) })
     }
 
-    private func replace(_ job: Job, with episodes: [(LibraryItem, DiscTitle)]) -> [Job] {
+    private func replace(_ job: Job, with episodes: [(LibraryItem, DiscTitle, ExistingChoice)]) -> [Job] {
         guard let index = jobs.firstIndex(where: { $0 === job }) else { return [] }
         var services = job.services
         services.destination = services.tvDestination ?? services.destination
         services.library = services.tvLibrary
         let run = DiscRun()
-        let new = episodes.map { item, title in
+        let new = episodes.map { item, title, existing in
             let episode = Job(disc: job.disc, services: services)
             episode.discInfo = job.discInfo
             episode.item = item
+            episode.existing = existing
             episode.title = title
             episode.run = run
             episode.state = .waitingToRip
@@ -404,13 +408,14 @@ public final class JobQueue {
             jobs.removeAll { old in missing.contains { $0 === old } }
             _ = replace(job, with: missing.compactMap { old in
                 guard let item = old.item, let title = old.title else { return nil }
-                return (item, title)
+                return (item, title, old.existing)
             })
             return
         }
         guard let title = earlier.title,
               let same = job.discInfo?.titles.first(where: { $0.index == title.index }) else { return }
         job.item = item
+        job.existing = earlier.existing
         job.title = same
         job.titleReason = earlier.titleReason
         job.earlierAttempts = []
@@ -562,11 +567,12 @@ public final class JobQueue {
         do {
             // The user just confirmed the film, so a sign-in window is fine here.
             let root = try await job.services.destination.root(allowUI: true)
-            let existing = root.appending(path: item.videoPath(job.services.config.settings))
-            if await BackgroundWork.fileExists(existing) {
-                guard job.state == .ripping else { return }
-                // Common for a disc ripped in part before, so no failure.
-                set(job, item.isEpisode ? .skipped("Already in the library") : .failed("Already in the library: \(existing.path)"))
+            let settings = job.services.config.settings
+            let there = await LibraryFinder.find([item], root: root, settings: settings)[item.id] ?? []
+            guard job.state == .ripping else { return }
+            // Only a choice that still fits what is there now counts.
+            if !there.isEmpty, job.existing == .skip || !item.choices(for: there, settings: settings).contains(job.existing) {
+                set(job, .skipped("Already in the library: \(there[0].fileName)"))
                 return
             }
         } catch {
@@ -612,7 +618,8 @@ public final class JobQueue {
         // Silent: nobody may be at the Mac when a long encode ends.
         let destination = services.destination
         config.reconnect = { try await destination.root() }
-        let filmJob = FilmJob(rippedFile: file, item: item, discKind: job.discInfo?.kind ?? job.disc.kind)
+        var filmJob = FilmJob(rippedFile: file, item: item, discKind: job.discInfo?.kind ?? job.disc.kind)
+        filmJob.existing = job.existing
         do {
             let report = try await services.processor.run(filmJob, config: config, onEvent: { event in
                 Task { @MainActor in Self.apply(event, to: job) }

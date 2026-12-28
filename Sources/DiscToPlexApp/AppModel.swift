@@ -260,6 +260,8 @@ final class AppModel {
         case .needsConfirmation, .needsTitlePick:
             if live { TitleWindowPresenter.shared.show(self, job: job) }
             notifier?.post(title: "Confirm the title", body: job.disc.volumeLabel ?? "Disc inserted")
+        case .skipped(let reason) where job.item?.isEpisode != true:
+            notifier?.post(title: "Not ripped: \(job.displayName)", body: reason)
         case .done where job.item?.isEpisode == true, .skipped:
             // One message per disc, when its last episode is through.
             let disc = queue.jobs.filter { $0 === job || $0.sharesDisc(with: job) }
@@ -282,6 +284,8 @@ final class AppModel {
 
 /// SwiftUI has a `Settings` scene too.
 typealias AppSettings = DiscToPlexCore.Settings
+/// SwiftUI has a `LibraryItem` too.
+typealias LibraryItem = DiscToPlexCore.LibraryItem
 
 /// Lets the queue call back into the model, which is created after the queue.
 @MainActor
