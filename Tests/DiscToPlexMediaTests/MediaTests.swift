@@ -62,6 +62,20 @@ struct ToolLocatorTests {
 
 @Suite("SystemProcessRunner")
 struct ProcessRunnerTests {
+    /// Quitting ends the tools, also one that ignores the polite request, and starts no more.
+    @Test func stopAllEndsEveryTool() async throws {
+        let tools = RunningTools(), runner = SystemProcessRunner(running: tools), ready = Lines()
+        let polite = Task { try await runner.run(URL(filePath: "/bin/sh"), arguments: ["-c", "echo up; exec sleep 30"]) { ready.add($0) } }
+        let stubborn = Task { try await runner.run(URL(filePath: "/bin/sh"), arguments: ["-c", "trap '' TERM; echo up; while :; do :; done"]) { ready.add($0) } }
+        try await waitUntil { ready.lock.withLock { ready.items.count } == 2 }
+        let start = Date.now
+        tools.stopAll(grace: 0.3)
+        #expect(try await polite.value.exitCode == SIGTERM)
+        #expect(try await stubborn.value.exitCode == SIGKILL)
+        #expect(Date.now.timeIntervalSince(start) < 5)
+        await #expect(throws: (any Error).self) { try await runner.run(URL(filePath: "/usr/bin/true"), arguments: []) }
+    }
+
     final class Lines: @unchecked Sendable {
         let lock = NSLock(); var items: [String] = []
         func add(_ s: String) { lock.withLock { items.append(s) } }

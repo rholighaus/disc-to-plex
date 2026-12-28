@@ -1,4 +1,5 @@
 import AppKit
+import DiscToPlexMedia
 import SwiftUI
 
 @main
@@ -19,6 +20,10 @@ enum Launcher {
             }
             app.run()
         } else {
+            // Also covers log out and the restart after an update.
+            NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
+                RunningTools.shared.stopAll()
+            }
             DiscToPlexApp.main()
         }
     }

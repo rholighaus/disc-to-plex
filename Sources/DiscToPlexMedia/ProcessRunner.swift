@@ -53,7 +53,9 @@ extension ProcessRunning {
 
 /// Foundation `Process` with line-buffered output and cancellation.
 public struct SystemProcessRunner: ProcessRunning {
-    public init() {}
+    private let running: RunningTools
+
+    public init(running: RunningTools = .shared) { self.running = running }
 
     public func run(_ executable: URL, arguments: [String], onStdoutLine: (@Sendable (String) -> Void)?) async throws -> ProcessResult {
         let process = Process()
@@ -71,7 +73,8 @@ public struct SystemProcessRunner: ProcessRunning {
 
         let result = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<ProcessResult, Error>) in
-                process.terminationHandler = { p in
+                process.terminationHandler = { [running] p in
+                    running.ended(p)
                     outPipe.fileHandleForReading.readabilityHandler = nil
                     errPipe.fileHandleForReading.readabilityHandler = nil
                     // Drain anything left after the handlers stop.
@@ -81,7 +84,7 @@ public struct SystemProcessRunner: ProcessRunning {
                     cont.resume(returning: ProcessResult(exitCode: p.terminationStatus, stdout: out.text, stderr: err.text))
                 }
                 do {
-                    try process.run()
+                    try running.start(process)
                     // Cancelled before the launch: the handler below found nothing to stop.
                     if Task.isCancelled { Self.stop(process) }
                 } catch {
@@ -103,6 +106,40 @@ public struct SystemProcessRunner: ProcessRunning {
         DispatchQueue.global().asyncAfter(deadline: .now() + 5) {
             if process.isRunning { kill(process.processIdentifier, SIGKILL) }
         }
+    }
+}
+
+/// Every tool that is running now, so that quitting the app ends them too: a child process
+/// outlives its parent, and a left-over makemkvcon keeps the drive busy.
+public final class RunningTools: @unchecked Sendable {
+    public static let shared = RunningTools()
+
+    private let lock = NSLock()
+    private var processes: [Process] = []
+    private var closed = false
+
+    public init() {}
+
+    /// Launches inside the lock, so no tool can slip past `stopAll`.
+    func start(_ process: Process) throws {
+        try lock.withLock {
+            guard !closed else { throw CancellationError() }
+            try process.run()
+            processes.append(process)
+        }
+    }
+
+    func ended(_ process: Process) {
+        lock.withLock { processes.removeAll { $0 === process } }
+    }
+
+    /// Ends all tools and starts no more. Blocks, for `grace` seconds at most: the app is about to go.
+    public func stopAll(grace: TimeInterval = 2) {
+        let all = lock.withLock { closed = true; return processes }
+        all.filter(\.isRunning).forEach { $0.terminate() }
+        let deadline = Date.now.addingTimeInterval(grace)
+        while all.contains(where: \.isRunning), Date.now < deadline { usleep(20_000) }
+        for process in all where process.isRunning { kill(process.processIdentifier, SIGKILL) }
     }
 }
 

@@ -221,3 +221,4 @@ Real discs scanned (`makemkvcon info`, fixtures in the Core tests; the drive's s
 
   Grain keeps SSIM low, so stills at double size decided: at 56 faces, hair and edges match the source and some grain goes; at 53 flat walls turn patchy; at 50 they are smooth and skin looks waxy. One grainy disc: recheck on a modern colour film. 4K uses the same setting and is not calibrated.
 - **MakeMKV numbers titles by what `--minlength` leaves in.** The same index names another title when the option differs, so scan and rip must use the same value (the app does).
+- **Quitting ends the tools.** A child process outlives the app: after quitting during a scan, `makemkvcon` went on, and the next start added another one on the same drive (three at once, seen live). `RunningTools` ends them on `willTerminate`: SIGTERM, then SIGKILL after 2 seconds. A crash or Force Quit can still leave one behind.
