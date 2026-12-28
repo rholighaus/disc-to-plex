@@ -20,7 +20,7 @@ struct LibraryFinderTests {
         var s = Settings()
         s.destination.moviesFolder = top
         s.tvDestination.moviesFolder = top
-        return (LibraryFinder.files(for: [item], root: root, settings: s)[item.id] ?? []).map(\.path)
+        return (try LibraryFinder.files(for: [item], root: root, settings: s)[item.id] ?? []).map(\.path)
     }
 
     @Test func filmsByIDInAnyFormat() throws {
@@ -39,6 +39,26 @@ struct LibraryFinderTests {
             #expect(try names(e1, [name]) == [name])
         }
         #expect(try names(e1, ["Show (1983)/Season 01/s01e10.mkv", "Show (1983)/Season 11/s11e01.mkv", "Show (1999)/s01e01.mkv", "Show (1983)/Season 01/s01e02.mkv"]).isEmpty)
+    }
+
+    /// "Couldn't look" is not "nothing there": no rip, and the window says so.
+    @Test func anUnreadableLibraryIsNotAnEmptyOne() async throws {
+        let root = try makeTempDir("locked"), fm = FileManager.default
+        var s = testSettings()
+        s.destination.moviesFolder = ""
+        #expect(try LibraryFinder.files(for: [film], root: root, settings: s).isEmpty)
+        try write("x", root.appending(path: "Film (2001) {tmdb-7}/a.mp4"))
+        for locked in [root.appending(path: "Film (2001) {tmdb-7}"), root] {
+            try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+            defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
+            #expect(throws: (any Error).self) { try LibraryFinder.files(for: [film], root: root, settings: s) }
+            let services = JobServices(reader: FakeReader(), processor: InstantProcessor(), lookup: nil, performer: DryRunPerformer(),
+                                       config: PipelineConfig(settings: s, destinationRoot: root, workingFolder: root))
+            #expect(await services.libraryCopies(of: [film]) == nil)
+        }
+        #expect(throws: (any Error).self) { try LibraryFinder.files(for: [film], root: root.appending(path: "gone"), settings: s) }
+        s.destination.moviesFolder = "Movies"      // not there yet: made with the first film
+        #expect(try LibraryFinder.files(for: [film], root: root, settings: s).isEmpty)
     }
 
     @Test func choices() {

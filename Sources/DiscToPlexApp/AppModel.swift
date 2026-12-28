@@ -26,6 +26,8 @@ final class AppModel {
         }
     }
     private(set) var tools = ToolStatus()
+    /// Whether Return confirms in the title window (see `TitleWindowPresenter.show`).
+    var returnConfirms = false
     private(set) var lastError: String?
     /// The library's state as last checked, in the background; nil until the first answer.
     private(set) var destination: Result<URL, DestinationError>?

@@ -39,6 +39,8 @@ struct SeriesConfirmation: View {
     @State private var episodes: [TMDBEpisode] = []
     @State private var plan: EpisodePlan
     @State private var unreachable = false
+    /// Until the check is through, nothing can be ripped: the choice to skip or replace comes first.
+    @State private var checking = true
     @FocusState private var searchFocused: Bool
 
     init(model: AppModel, job: Job) {
@@ -90,14 +92,15 @@ struct SeriesConfirmation: View {
             }
             HStack {
                 if job.isDryRun { Label("Dry run", systemImage: "eye").foregroundStyle(.orange).font(.caption) }
-                if !episodes.isEmpty, let problem = plan.problem(in: episodes) { Text(problem).font(.caption).foregroundStyle(.orange) }
+                if checking, !episodes.isEmpty, hasAddress { Text("Checking your library…").font(.caption).foregroundStyle(.secondary) }
+                else if !episodes.isEmpty, let problem = plan.problem(in: episodes) { Text(problem).font(.caption).foregroundStyle(.orange) }
                 Spacer()
                 Button("Skip Disc", role: .cancel) { model.queue.cancel(job) }.keyboardShortcut(.cancelAction)
                 Button(picks.count == 1 ? "Rip 1 Episode" : "Rip \(picks.count) Episodes") {
                     if let series { model.queue.confirm(job, series: series, picks: picks) }
                 }
-                .keyboardShortcut(searchFocused ? nil : .defaultAction)
-                .disabled(picks.isEmpty || series == nil || !hasAddress)
+                .keyboardShortcut(searchFocused || !model.returnConfirms ? nil : .defaultAction)
+                .disabled(checking || picks.isEmpty || series == nil || !hasAddress)
             }
         }
         .padding(20)
@@ -215,6 +218,7 @@ struct SeriesConfirmation: View {
     private func search() {
         guard !query.isEmpty else { return }
         searching = true
+        model.returnConfirms = true
         error = nil
         Task {
             do { try await model.queue.searchSeries(job, text: query) } catch { self.error = "Search failed: \(error)" }
@@ -256,6 +260,7 @@ struct SeriesConfirmation: View {
     private func checkLibrary() async {
         plan.setInLibrary([:])
         unreachable = false
+        checking = true
         guard hasAddress, let series, !episodes.isEmpty else { return }
         let items = episodes.map { LibraryItem.episode(series, $0) }
         let found = await job.services.libraryCopies(of: items)
@@ -264,6 +269,7 @@ struct SeriesConfirmation: View {
         var byNumber: [Int: [LibraryCopy]] = [:]
         for (episode, item) in zip(episodes, items) { byNumber[episode.episodeNumber] = found?[item.id] }
         plan.setInLibrary(byNumber)
+        checking = false
     }
 
     /// The address may be entered while the disc waits; the pause lets the user finish typing.

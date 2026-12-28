@@ -39,6 +39,7 @@ struct MovieConfirmation: View {
     /// What the library has, by film; nil until the check is through or when it can't be reached.
     @State private var library: [String: [LibraryCopy]]?
     @State private var unreachable = false
+    @State private var checking = true
     @FocusState private var searchFocused: Bool
 
     private var matches: [TitleMatch] { job.matches }
@@ -74,7 +75,7 @@ struct MovieConfirmation: View {
                         ForEach(Array(matches.prefix(6).enumerated()), id: \.element.movie.id) { index, match in
                             PosterCard(match: match, discMinutes: discMinutes, selected: index == current,
                                        inLibrary: !(library?[LibraryItem.film(match.movie).id] ?? []).isEmpty)
-                                .onTapGesture(count: 2) { if copies(of: index).isEmpty { confirm(index) } else { selection = index } }
+                                .onTapGesture(count: 2) { if !checking, copies(of: index).isEmpty { confirm(index) } else { selection = index } }
                                 .onTapGesture { selection = index; searchFocused = false }
                         }
                     }
@@ -86,15 +87,17 @@ struct MovieConfirmation: View {
 
             HStack {
                 if job.isDryRun { Label("Dry run", systemImage: "eye").foregroundStyle(.orange).font(.caption) }
+                if checking, !matches.isEmpty { Text("Checking your library…").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
                 Button("Skip Disc", role: .cancel) { model.queue.cancel(job) }
                     .keyboardShortcut(.cancelAction)
                 // Return belongs to the search field while it has the cursor (the window
                 // opens with it there), so Confirm drops its shortcut then, but stays clickable.
+                // Nor does Return count in a window that opened by itself (`returnConfirms`).
                 if currentCopies.isEmpty {
                     Button("Confirm") { confirm(current) }
-                        .keyboardShortcut(searchFocused ? nil : .defaultAction)
-                        .disabled(matches.isEmpty)
+                        .keyboardShortcut(searchFocused || !model.returnConfirms ? nil : .defaultAction)
+                        .disabled(matches.isEmpty || checking)
                 } else {
                     // Not on Return: a film that is already there needs a deliberate click.
                     ForEach(film(current).choices(for: currentCopies, settings: job.services.config.settings).filter { $0 != .skip }, id: \.self) { choice in
@@ -109,10 +112,12 @@ struct MovieConfirmation: View {
         .task(id: matches.prefix(6).map(\.movie.id)) {
             library = nil
             unreachable = false
+            checking = true
             let found = await job.services.libraryCopies(of: matches.prefix(6).map { .film($0.movie) })
             guard !Task.isCancelled else { return }
             library = found
             unreachable = found == nil
+            checking = false
         }
     }
 
@@ -151,6 +156,7 @@ struct MovieConfirmation: View {
     private func search() {
         guard !query.isEmpty else { return }
         searching = true
+        model.returnConfirms = true
         searchError = nil
         Task {
             do { try await model.queue.search(job, text: query) } catch { searchError = "Search failed: \(error)" }

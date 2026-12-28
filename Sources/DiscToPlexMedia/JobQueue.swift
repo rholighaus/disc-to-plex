@@ -570,7 +570,7 @@ public final class JobQueue {
             // The user just confirmed the film, so a sign-in window is fine here.
             let root = try await job.services.destination.root(allowUI: true)
             let settings = job.services.config.settings
-            let there = await LibraryFinder.find([item], root: root, settings: settings)[item.id] ?? []
+            let there = try await LibraryFinder.find([item], root: root, settings: settings)[item.id] ?? []
             guard job.state == .ripping else { return }
             // Only a choice that still fits what is there now counts.
             if !there.isEmpty, job.existing == .skip || !item.choices(for: there, settings: settings).contains(job.existing) {

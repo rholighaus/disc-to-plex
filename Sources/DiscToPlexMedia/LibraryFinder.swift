@@ -4,19 +4,23 @@ import Foundation
 /// Finds what the library already has. Only reads.
 public enum LibraryFinder {
     /// Copies of each item, by `LibraryItem.id`; items without any are left out. Blocks on a
-    /// slow share, so call it through `find`.
-    static func files(for items: [LibraryItem], root: URL, settings: Settings) -> [String: [LibraryCopy]] {
+    /// slow share, so call it through `find`. Throws when a folder that is there can't be read:
+    /// "nothing found" must never mean "couldn't look".
+    static func files(for items: [LibraryItem], root: URL, settings: Settings) throws -> [String: [LibraryCopy]] {
         let fm = FileManager.default
-        func list(_ path: String) -> [String] { (try? fm.contentsOfDirectory(atPath: root.appending(path: path).path)) ?? [] }
+        func list(_ path: String) throws -> [String] {
+            do { return try fm.contentsOfDirectory(atPath: root.appending(path: path).path) }
+            catch CocoaError.fileReadNoSuchFile where !path.isEmpty { return [] }     // no film or series yet
+        }
         func isFolder(_ path: String) -> Bool {
             var folder: ObjCBool = false
             return fm.fileExists(atPath: root.appending(path: path).path, isDirectory: &folder) && folder.boolValue
         }
         var found: [String: [LibraryCopy]] = [:]
         var listings: [String: [String]] = [:]       // one look at each folder, however many items
-        func names(_ path: String) -> [String] {
+        func names(_ path: String) throws -> [String] {
             if let known = listings[path] { return known }
-            let new = list(path)
+            let new = try list(path)
             listings[path] = new
             return new
         }
@@ -25,8 +29,8 @@ public enum LibraryFinder {
             let depth = item.isEpisode ? 3 : 2
             let top = item.videoPath(settings).split(separator: "/").dropLast(depth).map { "\($0)/" }.joined()
             var paths: [String] = []
-            for folder in names(top) where LibraryMatch.isFolder(folder, of: item) {
-                let inside = names(top + folder)
+            for folder in try names(top) where LibraryMatch.isFolder(folder, of: item) {
+                let inside = try names(top + folder)
                 switch item {
                 case .film:
                     paths += inside.filter(LibraryMatch.isVideo).map { "\(top)\(folder)/\($0)" }
@@ -34,7 +38,7 @@ public enum LibraryFinder {
                     let isWanted = { (name: String) in LibraryMatch.isVideo(name) && LibraryMatch.isEpisode(name, season: e.seasonNumber, number: e.episodeNumber) }
                     paths += inside.filter(isWanted).map { "\(top)\(folder)/\($0)" }
                     for season in inside where !LibraryMatch.isVideo(season) && !season.hasPrefix(".") && isFolder("\(top)\(folder)/\(season)") {
-                        paths += names("\(top)\(folder)/\(season)").filter(isWanted).map { "\(top)\(folder)/\(season)/\($0)" }
+                        paths += try names("\(top)\(folder)/\(season)").filter(isWanted).map { "\(top)\(folder)/\(season)/\($0)" }
                     }
                 }
             }
@@ -50,8 +54,8 @@ public enum LibraryFinder {
         return found
     }
 
-    public static func find(_ items: [LibraryItem], root: URL, settings: Settings) async -> [String: [LibraryCopy]] {
-        await withCheckedContinuation { c in BackgroundWork.files.async { c.resume(returning: files(for: items, root: root, settings: settings)) } }
+    public static func find(_ items: [LibraryItem], root: URL, settings: Settings) async throws -> [String: [LibraryCopy]] {
+        try await BackgroundWork.run(on: BackgroundWork.files) { try files(for: items, root: root, settings: settings) }
     }
 
     /// Resolution, format and sound of a file; nil when it can't be read.
@@ -63,11 +67,11 @@ public enum LibraryFinder {
 
 extension JobServices {
     /// What the library has of these films (or episodes), with their quality. nil when the
-    /// library can't be reached; connecting is silent.
+    /// library can't be reached or read; connecting is silent.
     public func libraryCopies(of items: [LibraryItem]) async -> [String: [LibraryCopy]]? {
         guard let first = items.first else { return [:] }
-        guard let place = first.isEpisode ? tvDestination : destination, let root = try? await place.root() else { return nil }
-        let found = await LibraryFinder.find(items, root: root, settings: config.settings)
+        guard let place = first.isEpisode ? tvDestination : destination, let root = try? await place.root(),
+              let found = try? await LibraryFinder.find(items, root: root, settings: config.settings) else { return nil }
         // A few at a time: each opens a file on the share.
         let wanted = found.flatMap { id, copies in copies.indices.map { (id, $0, root.appending(path: copies[$0].path)) } }
         return await withTaskGroup(of: (String, Int, MediaInfo?).self) { group in
