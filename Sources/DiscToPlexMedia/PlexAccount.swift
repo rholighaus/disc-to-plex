@@ -121,11 +121,12 @@ public final class PlexAccount {
         signInTask?.cancel()
         signInTask = nil
         state = .signedOut
+        // The token may be saved already, while plex.tv is asked for the account's name.
+        Task { await forgetTokens() }
     }
 
     public func signOut() {
         cancelSignIn()
-        Task { await forgetTokens() }
         servers = []
         sections = []
         message = nil

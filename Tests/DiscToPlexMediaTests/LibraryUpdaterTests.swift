@@ -209,9 +209,24 @@ struct PlexAccountTests {
         try await waitUntil { secrets.isSaving }
         account.cancelSignIn()
         secrets.gate.signal()
-        try await waitUntil { secrets.tokenWrites == ["USERTOKEN", nil] }
+        // Deleted by the cancel and again by the outdated sign-in, in either case after the save.
+        try await waitUntil { secrets.tokenWrites == ["USERTOKEN", nil, nil] }
         #expect(account.state == .signedOut)
         #expect(try secrets.get(.plexToken) == nil)
+    }
+
+    /// The token is saved, but plex.tv hasn't answered with the account's name yet.
+    @Test func cancellingAfterTheTokenIsSavedDeletesIt() async throws {
+        let secrets = InMemorySecretStore()
+        let (account, waiting, open) = gated("/api/v2/user", secrets: secrets)
+        account.signIn { _ in }
+        try await waitUntil { waiting() }
+        #expect(try secrets.get(.plexToken) == "USERTOKEN")
+        account.cancelSignIn()
+        open()
+        try await waitUntil { (try? secrets.get(.plexToken)) == nil }
+        await account.refresh()
+        #expect(account.state == .signedOut)
     }
 
     @Test func reopeningSettingsLeavesASignInAlone() async throws {
