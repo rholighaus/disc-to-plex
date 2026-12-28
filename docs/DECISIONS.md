@@ -180,3 +180,17 @@ Tested with the owner's own Plex server and SMB share (details kept out of this 
 - **A new library address clears the last answer** at once, so an old server that hangs can't leave its result on show.
 - **Several drives:** each disc is its own job; reading runs side by side, ripping one at a time. The title window keeps its disc (`JobQueue.confirming`) until that one is dealt with; "Confirm…" switches it on purpose. Not tried with two real drives.
 - **A different subtitle file already in the library** is kept and reported as a warning; the film itself still never overwrites anything.
+
+## 2026-12-28: TV series (0.3.0, in progress)
+
+Checked in the services' own documentation, not yet against the live APIs:
+
+- **Plex names:** `Series (Year) {tmdb-ID}/Season 01/Series (Year) - s01e03 - Name.mkv`. The ID in braces is only shown on the series folder. Specials are season 0. The default episode order is TMDB's aired order; TheTVDB's DVD order can be chosen per series in Plex.
+- **TMDB:** `search/tv` (`first_air_date_year`), `tv/{id}` (`seasons[]`), `tv/{id}/season/{n}` (`episodes[]` with `name`, `runtime`, which may be null). Episode groups have a `type`; 3 is DVD order.
+- **OpenSubtitles:** for episodes, `parent_tmdb_id` (the series) with `season_number` and `episode_number`; parameters sorted and lower-case.
+
+Decisions:
+
+- **TV series have their own address** (`Settings.tvDestination`), because a film share can hold films at its top level. Without an address TV is not set up.
+- **A bare "S1" on a label doesn't make a disc a TV disc:** on film discs it means side 1. "SEASON 1", "SERIES 1" and "S1D2" do.
+- **Episode finding waits for scans of real discs.**

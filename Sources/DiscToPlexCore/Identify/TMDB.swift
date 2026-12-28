@@ -96,7 +96,7 @@ public struct TMDBClient: TMDBSearching {
         return request
     }
 
-    private func get<T: Decodable>(_ path: String, _ items: [URLQueryItem], as: T.Type) async throws -> T {
+    func get<T: Decodable>(_ path: String, _ items: [URLQueryItem], as: T.Type) async throws -> T {
         let (data, response) = try await transport(try request(path, items))
         guard (200..<300).contains(response.statusCode) else { throw TMDBError.http(status: response.statusCode) }
         let decoder = JSONDecoder()

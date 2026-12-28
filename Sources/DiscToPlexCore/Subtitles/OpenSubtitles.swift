@@ -54,13 +54,26 @@ public struct OpenSubtitlesClient: Sendable {
     }
 
     public struct Query: Sendable, Equatable {
+        /// For episodes the API recommends the series' ID with the season and episode number.
+        public struct Episode: Sendable, Equatable {
+            public var season: Int
+            public var number: Int
+            public init(season: Int, number: Int) {
+                self.season = season
+                self.number = number
+            }
+        }
+
+        /// The film's ID, or the series' ID when `episode` is set.
         public var tmdbID: Int
+        public var episode: Episode?
         public var language = "en"
         public var hearingImpaired: Bool
         public var foreignPartsOnly = false
         public var movieHash: String?
-        public init(tmdbID: Int, hearingImpaired: Bool, foreignPartsOnly: Bool = false, movieHash: String? = nil) {
+        public init(tmdbID: Int, episode: Episode? = nil, hearingImpaired: Bool, foreignPartsOnly: Bool = false, movieHash: String? = nil) {
             self.tmdbID = tmdbID
+            self.episode = episode
             self.hearingImpaired = hearingImpaired
             self.foreignPartsOnly = foreignPartsOnly
             self.movieHash = movieHash
@@ -105,8 +118,12 @@ public struct OpenSubtitlesClient: Sendable {
             ("foreign_parts_only", q.foreignPartsOnly ? "only" : "exclude"),
             ("hearing_impaired", q.hearingImpaired ? "only" : "exclude"),
             ("languages", q.language),
-            ("tmdb_id", String(q.tmdbID)),
         ]
+        if let e = q.episode {
+            items += [("parent_tmdb_id", String(q.tmdbID)), ("season_number", String(e.season)), ("episode_number", String(e.number))]
+        } else {
+            items.append(("tmdb_id", String(q.tmdbID)))
+        }
         if let hash = q.movieHash { items.append(("moviehash", hash)) }
         items.sort { $0.0 < $1.0 }
 

@@ -10,6 +10,8 @@ public struct Settings: Codable, Sendable, Equatable {
 
     public var schemaVersion = Settings.currentSchemaVersion
     public var destination = Destination()
+    /// TV series have their own address: a film share may hold nothing but films.
+    public var tvDestination = Destination.tv
     public var plex = Plex()
     public var encoding = Encoding()
     public var subtitles = Subtitles()
@@ -25,6 +27,13 @@ public struct Settings: Codable, Sendable, Equatable {
         public var localPath = ""
         public var moviesFolder = "Movies"
         public init() {}
+
+        /// Not set up until it has an address; `moviesFolder` is then the TV folder.
+        public static var tv: Destination {
+            var d = Destination()
+            d.moviesFolder = "TV Shows"
+            return d
+        }
 
         /// The name of the folder that holds the film folders: the Movies folder, or
         /// when that is empty, the last folder of the share or local path. Used to find
@@ -51,6 +60,9 @@ public struct Settings: Codable, Sendable, Equatable {
         /// Shown in Settings; chosen with the library.
         public var serverName = ""
         public var libraryTitle = ""
+        /// The TV library to scan.
+        public var tvLibrarySectionID: String?
+        public var tvLibraryTitle = ""
         public init() {}
     }
 
@@ -106,6 +118,7 @@ public struct Settings: Codable, Sendable, Equatable {
     }
 
     public var naming: PlexNaming { PlexNaming(moviesFolder: destination.moviesFolder) }
+    public var tvNaming: TVNaming { TVNaming(folder: tvDestination.moviesFolder) }
 }
 
 // MARK: - Decoding with defaults
@@ -116,6 +129,7 @@ extension Settings {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? Settings.currentSchemaVersion
         destination = try c.decodeIfPresent(Destination.self, forKey: .destination) ?? Destination()
+        tvDestination = try c.decodeIfPresent(Destination.self, forKey: .tvDestination) ?? .tv
         plex = try c.decodeIfPresent(Plex.self, forKey: .plex) ?? Plex()
         encoding = try c.decodeIfPresent(Encoding.self, forKey: .encoding) ?? Encoding()
         subtitles = try c.decodeIfPresent(Subtitles.self, forKey: .subtitles) ?? Subtitles()
@@ -210,6 +224,8 @@ extension Settings.Plex {
         librarySectionID = c.value(.librarySectionID, or: d.librarySectionID)
         serverName = c.value(.serverName, or: d.serverName)
         libraryTitle = c.value(.libraryTitle, or: d.libraryTitle)
+        tvLibrarySectionID = c.value(.tvLibrarySectionID, or: d.tvLibrarySectionID)
+        tvLibraryTitle = c.value(.tvLibraryTitle, or: d.tvLibraryTitle)
     }
 }
 

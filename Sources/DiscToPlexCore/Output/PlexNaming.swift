@@ -25,14 +25,16 @@ public struct PlexNaming: Sendable, Equatable {
 
     public func subtitlePath(title: String, year: Int?, tmdbID: Int, language: Language, kind: SubtitleKind) -> String {
         let base = Self.baseName(title: title, year: year, tmdbID: tmdbID)
+        return "\(prefix)\(base)/\(base)\(Self.subtitleSuffix(language: language, kind: kind))"
+    }
+
+    static func subtitleSuffix(language: Language, kind: SubtitleKind) -> String {
         let lang = language.alpha2 ?? language.code
-        let suffix: String
         switch kind {
-        case .regular: suffix = ".\(lang).srt"
-        case .sdh: suffix = ".\(lang).sdh.srt"
-        case .forced: suffix = ".\(lang).forced.srt"
+        case .regular: return ".\(lang).srt"
+        case .sdh: return ".\(lang).sdh.srt"
+        case .forced: return ".\(lang).forced.srt"
         }
-        return "\(prefix)\(base)/\(base)\(suffix)"
     }
 
     /// "Movies/" or "" when the films go straight into the destination.
