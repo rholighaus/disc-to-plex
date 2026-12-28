@@ -55,6 +55,16 @@ struct PlexTests {
        "Media":[{"Part":[{"file":"/Films/Midnight Run.mp4"}]},{"Part":[{"file":"/Films/Midnight Run 1988.mp4"}]}]},
       {"ratingKey":"12","title":"Home Video"}]}}
     """
+    static let seriesJSON = """
+    {"MediaContainer":{"Metadata":[{"ratingKey":"20","title":"Sample","year":2011,"Guid":[{"id":"tvdb://5"},{"id":"tmdb://77"}]},{"ratingKey":"30","title":"Odd"}]}}
+    """
+    static let episodesJSON = """
+    {"MediaContainer":{"Metadata":[
+      {"ratingKey":"22","title":"Pilot","grandparentRatingKey":"20","grandparentTitle":"Sample","parentIndex":1,"index":1,"Guid":[{"id":"tmdb://999"}],
+       "Media":[{"duration":2640000,"Part":[{"file":"/TV/Sample/a s01e01.mp4"}]}]},
+      {"ratingKey":"32","title":"Episode 2","grandparentRatingKey":"30","grandparentTitle":"Odd","parentIndex":0,"index":2,"Media":[{"Part":[{"file":"/TV/Odd/b.mp4"}]}]},
+      {"ratingKey":"33","title":"By date","grandparentRatingKey":"30","grandparentTitle":"Odd","parentIndex":1}]}}
+    """
     static let sectionsJSON = """
     {"MediaContainer":{"size":2,"Directory":[
       {"key":"1","type":"movie","title":"Films","agent":"tv.plex.agents.movie","Location":[{"id":1,"path":"/data/media/Movies"}]},
@@ -76,6 +86,7 @@ struct PlexTests {
             case "/api/v2/resources": return reply(Self.resourcesJSON)
             case "/library/sections": return reply(Self.sectionsJSON)
             case "/library/sections/1/all": return reply(Self.filmsJSON)
+            case "/library/sections/2/all": return reply(url.query!.contains("type=2") ? Self.seriesJSON : Self.episodesJSON)
             default: return reply("", 404)
             }
         }
@@ -142,6 +153,16 @@ struct PlexTests {
         ])
         #expect(rec.all.first?.url?.absoluteString == "http://plex.example:32400/library/sections/1/all?includeGuids=1")
         #expect(rec.all.first?.value(forHTTPHeaderField: "X-Plex-Token") == "T")
+    }
+
+    @Test func episodesCarryTheirSeriesID() async throws {
+        let rec = Recorder()
+        let found = try await client(rec).episodes(server: URL(string: "http://plex.example:32400")!, token: "T", sectionID: "2")
+        #expect(found == [
+            PlexEpisode(series: "Sample", seriesID: 77, season: 1, number: 1, versions: [["/TV/Sample/a s01e01.mp4"]], minutes: 44),
+            PlexEpisode(series: "Odd", seriesID: nil, season: 0, number: 2, versions: [["/TV/Odd/b.mp4"]]),
+        ])
+        #expect(rec.all.map { $0.url!.query! } == ["type=2&includeGuids=1", "type=4&includeGuids=1"])
     }
 
     @Test func scanRequestKeepsTokenOutOfTheLog() {

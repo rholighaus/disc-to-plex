@@ -135,7 +135,7 @@ Quit Disc to Plex (the power button at the bottom of its menu) and open the new 
 
 ## Library tool
 
-`disc-to-plex-library` moves an existing flat film folder into Plex's one-folder-per-film layout, using the matches Plex has already made. It plans first and moves nothing unless you pass `--live`, and every move can be undone:
+`disc-to-plex-library` moves an existing flat film folder into Plex's one-folder-per-film layout, using the matches Plex has already made. It plans first and moves nothing unless you pass `--live`, and every move can be undone. `plan --tv` does the same for a TV library, giving the episodes the names Disc to Plex uses, with their titles from TMDB:
 
 ```bash
 swift run disc-to-plex-library --help

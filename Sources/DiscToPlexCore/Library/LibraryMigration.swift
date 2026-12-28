@@ -21,7 +21,7 @@ public struct PlexFilm: Sendable, Equatable {
     }
 }
 
-/// One line of a migration plan: a loose film file and where it would go.
+/// One line of a migration plan: a file and where it would go.
 public struct MigrationRow: Sendable, Equatable {
     public enum Status: String, Sendable, CaseIterable {
         /// Moved by `apply`.
@@ -33,9 +33,9 @@ public struct MigrationRow: Sendable, Equatable {
     }
 
     public var status: Status
-    /// File name at the top of the library folder.
+    /// Path relative to the library folder; for films, the name of a file at its top.
     public var source: String
-    /// "Folder/File.ext" relative to the library folder; empty when there is none.
+    /// "Folder/File.ext" or "Series/Season 01/File.ext", relative to the library folder; empty when there is none.
     public var target: String
     public var plexTitle: String
     public var year: Int?
@@ -285,7 +285,15 @@ public enum LengthCheck {
 public enum MigrationFile {
     public static let header = ["status", "file", "new path", "plex title", "year", "tmdb", "reason"]
 
-    public static func encode(_ rows: [MigrationRow]) -> String {
+    /// A plan for series says so in its header, so it can't be applied to the films.
+    public static let seriesHeader = header.map { $0 == "plex title" ? "plex series" : $0 }
+
+    public static func isForSeries(_ text: String) -> Bool {
+        text.prefix { !$0.isNewline }.split(separator: "\t").contains { $0.lowercased() == "plex series" }
+    }
+
+    public static func encode(_ rows: [MigrationRow], series: Bool = false) -> String {
+        let header = series ? seriesHeader : header
         let clean = { (s: String) in s.replacingOccurrences(of: #"[\t\r\n]"#, with: " ", options: .regularExpression) }
         let lines = [header.joined(separator: "\t")] + rows.map { r in
             [r.status.rawValue, r.source, r.target, r.plexTitle, r.year.map(String.init) ?? "", r.tmdbID.map(String.init) ?? "", r.reason]
@@ -308,6 +316,7 @@ public enum MigrationFile {
     public static func decode(_ text: String) throws -> [MigrationRow] {
         var lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
         guard let first = lines.first, first.split(separator: "\t").first?.lowercased() == "status" else { throw ParseError.notAPlan }
+        let series = isForSeries(text)
         lines.removeFirst()
         var rows: [MigrationRow] = []
         for (i, line) in lines.enumerated() where !line.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -321,10 +330,14 @@ public enum MigrationFile {
             let row = MigrationRow(status: status, source: f[1], target: f[2], plexTitle: field(3),
                                    year: Int(field(4)), tmdbID: Int(field(5)), reason: field(6))
             if status == .move {
-                guard !row.source.isEmpty, !row.source.contains("/") else { throw ParseError.badLine(n, "the file must be a plain name") }
+                let isPlain = { (p: Substring) in !p.isEmpty && p != "." && p != ".." }
+                let source = row.source.split(separator: "/", omittingEmptySubsequences: false)
+                guard source.allSatisfy(isPlain), series || source.count == 1 else {
+                    throw ParseError.badLine(n, series ? "the file must be a path inside the library" : "the file must be a plain name")
+                }
                 let parts = row.target.split(separator: "/", omittingEmptySubsequences: false)
-                guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
-                    throw ParseError.badLine(n, "the new path must be Folder/File")
+                guard parts.count == (series ? 3 : 2), parts.allSatisfy(isPlain) else {
+                    throw ParseError.badLine(n, series ? "the new path must be Series/Season/File" : "the new path must be Folder/File")
                 }
             }
             rows.append(row)
@@ -336,6 +349,11 @@ public enum MigrationFile {
 /// What `apply` did, so `undo` can put every file back.
 public enum MigrationUndoLog {
     public static func line(from: String, to: String) -> String { "\(from)\t\(to)\n" }
+
+    /// Films go one folder deep, episodes two; a log is always of one kind.
+    public static func isForSeries(_ moves: [(from: String, to: String)]) -> Bool {
+        moves.contains { $0.to.split(separator: "/").count == 3 }
+    }
 
     /// (source, target) pairs, newest last.
     public static func decode(_ text: String) -> [(from: String, to: String)] {

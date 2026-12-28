@@ -2,9 +2,10 @@ import DiscToPlexCore
 import DiscToPlexMedia
 import Foundation
 
-// disc-to-plex-library: moves a flat film library into Plex's folder per film.
+// disc-to-plex-library: moves a flat film library into Plex's folder per film, and gives
+// the episodes of a TV library the names Disc to Plex uses.
 //
-//   plan  [--out FILE]               write the plan (nothing is moved)
+//   plan  [--tv] [--out FILE]        write the plan (nothing is moved)
 //   apply FILE [--limit N] [--live]  move the rows marked "move"; dry run without --live
 //   undo  LOG [--live]               put the files from an apply's undo log back
 //
@@ -13,10 +14,11 @@ import Foundation
 
 let usage = """
     Usage:
-      disc-to-plex-library plan [--out FILE]
+      disc-to-plex-library plan [--tv] [--out FILE]
       disc-to-plex-library apply FILE [--limit N] [--live]
       disc-to-plex-library undo LOG [--live]
 
+    --tv plans the TV library instead of the films; a plan remembers which one it is for.
     Without --live nothing is moved: you see what would happen.
     """
 
@@ -28,13 +30,15 @@ func option(_ name: String, in args: [String]) -> String? {
 }
 
 /// The library folder as the Mac sees it and as the Plex server sees it, plus the Plex target.
-func library() async throws -> (mac: URL, server: String, plex: PlexTarget) {
+func library(tv: Bool) async throws -> (mac: URL, server: String, plex: PlexTarget) {
     let settings = SettingsStore().load()
-    guard let plex = PlexTarget.from(settings.plex, secrets: KeychainSecretStore()) else {
-        throw Failure(description: "Plex isn't set up: sign in and pick a film library in Disc to Plex → Settings → Plex.")
+    guard let plex = PlexTarget.from(settings.plex, tv: tv, secrets: KeychainSecretStore()) else {
+        throw Failure(description: "Plex isn't set up: sign in and pick a \(tv ? "TV" : "film") library in Disc to Plex → Settings → Plex.")
     }
-    var mac = try await Destination(settings.destination).root()
-    let moviesFolder = settings.destination.moviesFolder.trimmingCharacters(in: .whitespaces)
+    let destination = tv ? settings.tvDestination : settings.destination
+    guard destination.isSetUp else { throw Failure(description: "Set where the library is in Disc to Plex → Settings → General.") }
+    var mac = try await Destination(destination).root()
+    let moviesFolder = destination.moviesFolder.trimmingCharacters(in: .whitespaces)
     if !moviesFolder.isEmpty { mac = mac.appending(path: PlexNaming.sanitize(moviesFolder)) }
 
     let client = PlexClient(clientIdentifier: plex.clientIdentifier)
@@ -42,7 +46,7 @@ func library() async throws -> (mac: URL, server: String, plex: PlexTarget) {
     guard let section = sections.first(where: { $0.id == plex.sectionID }) else {
         throw Failure(description: "The Plex library chosen in Settings (section \(plex.sectionID)) isn't on the server any more.")
     }
-    let name = settings.destination.libraryFolderName ?? ""
+    let name = destination.libraryFolderName ?? ""
     let matches = section.locations.filter { location in
         var l = location
         while l.count > 1 && (l.hasSuffix("/") || l.hasSuffix("\\")) { l.removeLast() }
@@ -56,7 +60,8 @@ func library() async throws -> (mac: URL, server: String, plex: PlexTarget) {
 }
 
 func plan(_ args: [String]) async throws {
-    let lib = try await library()
+    if args.contains("--tv") { return try await planSeries(args) }
+    let lib = try await library(tv: false)
     let client = PlexClient(clientIdentifier: lib.plex.clientIdentifier)
     print("Reading the library from Plex…")
     let films = try await client.films(server: lib.plex.serverURL, token: lib.plex.token, sectionID: lib.plex.sectionID)
@@ -65,15 +70,39 @@ func plan(_ args: [String]) async throws {
     let files = entries.map(\.lastPathComponent).filter { !folders.contains($0) }
     let runtimes = await lengthFacts(for: films, serverFolder: lib.server)
     let rows = LibraryMigration.plan(films: films, serverFolder: lib.server, files: files, folders: folders, runtimes: runtimes)
+    try write(rows, series: false, args: args, summary: "\(films.count) films in Plex, \(files.count) files and \(folders.count) folders in \(lib.mac.path).")
+}
 
+func planSeries(_ args: [String]) async throws {
+    guard let credential = (try? KeychainSecretStore().get(.tmdbCredential)) ?? nil, !credential.isEmpty else {
+        throw Failure(description: "Series need TMDB for the episodes' names: enter a key in Disc to Plex → Settings → Accounts.")
+    }
+    let lib = try await library(tv: true)
+    print("Reading the library from Plex…")
+    let episodes = try await PlexClient(clientIdentifier: lib.plex.clientIdentifier)
+        .episodes(server: lib.plex.serverURL, token: lib.plex.token, sectionID: lib.plex.sectionID)
+    // Hidden files, and the server's own folders ("@eaDir", "#recycle"), aren't the library's.
+    let fm = FileManager.default
+    let files = try fm.subpathsOfDirectory(atPath: lib.mac.path).filter { path in
+        var folder: ObjCBool = false
+        return !path.split(separator: "/").contains { $0.hasPrefix(".") || $0.hasPrefix("@") || $0.hasPrefix("#") }
+            && fm.fileExists(atPath: lib.mac.appending(path: path).path, isDirectory: &folder) && !folder.boolValue
+    }
+    print("Reading the episodes' names from TMDB…")
+    let facts = await SeriesMigration.facts(for: episodes, serverFolder: lib.server, files: files, tmdb: TMDBClient(credential: credential))
+    let rows = SeriesMigration.plan(episodes: episodes, facts: facts, serverFolder: lib.server, files: files)
+    try write(rows, series: true, args: args, summary: "\(episodes.count) episodes in Plex, \(files.count) files in \(lib.mac.path).")
+}
+
+func write(_ rows: [MigrationRow], series: Bool, args: [String], summary: String) throws {
     let stamp = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate, .withTime])
-    let out = URL(filePath: option("--out", in: args) ?? "library-plan-\(stamp).tsv")
+    let out = URL(filePath: option("--out", in: args) ?? "library-plan-\(series ? "tv-" : "")\(stamp).tsv")
     guard !FileManager.default.fileExists(atPath: out.path) else { throw Failure(description: "\(out.path) already exists.") }
-    try MigrationFile.encode(rows).write(to: out, atomically: true, encoding: .utf8)
+    try MigrationFile.encode(rows, series: series).write(to: out, atomically: true, encoding: .utf8)
 
     let counts = Dictionary(grouping: rows, by: \.status).mapValues(\.count)
     print("""
-        \(films.count) films in Plex, \(files.count) files and \(folders.count) folders in \(lib.mac.path).
+        \(summary)
         move: \(counts[.move] ?? 0)   review: \(counts[.review] ?? 0)   skip: \(counts[.skip] ?? 0)
         Plan written to \(out.path). Nothing was moved.
         """)
@@ -136,8 +165,9 @@ func apply(_ args: [String]) async throws {
     guard let file = args.dropFirst().first, !file.hasPrefix("--") else { throw Failure(description: usage) }
     let live = args.contains("--live")
     let limit = option("--limit", in: args).flatMap(Int.init)
-    let rows = try MigrationFile.decode(String(contentsOfFile: file, encoding: .utf8)).filter { $0.status == .move }
-    let lib = try await library()
+    let text = try String(contentsOfFile: file, encoding: .utf8)
+    let rows = try MigrationFile.decode(text).filter { $0.status == .move }
+    let lib = try await library(tv: MigrationFile.isForSeries(text))
     let fm = FileManager.default
     let performer: ActionPerformer = live ? LivePerformer(removableRoots: []) : DryRunPerformer()
 
@@ -182,11 +212,13 @@ func undoMoves(_ args: [String]) async throws {
     guard let file = args.dropFirst().first, !file.hasPrefix("--") else { throw Failure(description: usage) }
     let live = args.contains("--live")
     let moves = MigrationUndoLog.decode(try String(contentsOfFile: file, encoding: .utf8))
-    let lib = try await library()
+    let lib = try await library(tv: MigrationUndoLog.isForSeries(moves))
     let performer: ActionPerformer = live ? LivePerformer(removableRoots: []) : DryRunPerformer()
     var moved = 0, failed: [String] = []
     for move in moves.reversed() {
         do {
+            let old = lib.mac.appending(path: move.from).deletingLastPathComponent()     // may have been tidied away since
+            if !FileManager.default.fileExists(atPath: old.path) { try await performer.perform(.createDirectory(old)) }
             try await performer.perform(.move(from: lib.mac.appending(path: move.to), to: lib.mac.appending(path: move.from)))
             moved += 1
             print("\(live ? "moved back" : "would move back")  \(move.to)  →  \(move.from)")
@@ -195,7 +227,7 @@ func undoMoves(_ args: [String]) async throws {
         }
     }
     try await finish(moved: moved, live: live, lib: lib, performer: performer)
-    if live && moved > 0 { print("The empty film folders are left in place; remove them in Finder if you like.") }
+    if live && moved > 0 { print("The empty folders are left in place; remove them in Finder if you like.") }
     for f in failed { print("FAILED  \(f)") }
 }
 

@@ -172,6 +172,37 @@ public struct PlexClient: Sendable {
         }
     }
 
+    /// Every episode in a TV section. The series' IDs come with the series, not the episodes.
+    public func episodes(server: URL, token: String, sectionID: String) async throws -> [PlexEpisode] {
+        struct Reply: Decodable { var MediaContainer: Container }
+        struct Container: Decodable { var Metadata: [Item]? }
+        struct Item: Decodable {
+            var ratingKey: String; var title: String
+            var grandparentRatingKey: String?; var grandparentTitle: String?
+            var parentIndex: Int?; var index: Int?
+            var Guid: [GuidEntry]?; var Media: [Media]?
+        }
+        struct GuidEntry: Decodable { var id: String }
+        struct Media: Decodable { var Part: [Part]?; var duration: Int? }
+        struct Part: Decodable { var file: String? }
+        func all(type: Int) async throws -> [Item] {      // 2: series, 4: episodes
+            var c = URLComponents(url: server.appending(path: "library/sections/\(sectionID)/all"), resolvingAgainstBaseURL: false)!
+            c.queryItems = [URLQueryItem(name: "type", value: String(type)), URLQueryItem(name: "includeGuids", value: "1")]
+            let reply: Reply = try await get(c.url!, token: token, timeout: 120)
+            return reply.MediaContainer.Metadata ?? []
+        }
+        var ids: [String: Int] = [:]
+        for series in try await all(type: 2) {
+            ids[series.ratingKey] = series.Guid?.lazy.compactMap { $0.id.hasPrefix("tmdb://") ? Int($0.id.dropFirst(7)) : nil }.first
+        }
+        return try await all(type: 4).compactMap { item in
+            guard let season = item.parentIndex, let number = item.index else { return nil }
+            return PlexEpisode(series: item.grandparentTitle ?? "", seriesID: item.grandparentRatingKey.flatMap { ids[$0] }, season: season, number: number,
+                               versions: (item.Media ?? []).map { ($0.Part ?? []).compactMap(\.file) }.filter { !$0.isEmpty },
+                               minutes: item.Media?.first?.duration.map { Int((Double($0) / 60_000).rounded()) })
+        }
+    }
+
     /// Scan one folder of a section (`path` as the server sees it), or the whole
     /// section when `path` is nil. Returned as data: the caller runs it through the
     /// action performer, so a dry run only records it.
