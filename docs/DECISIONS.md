@@ -175,6 +175,8 @@ Tested with the owner's own Plex server and SMB share (details kept out of this 
 
 - **Nothing slow on the main thread:** Keychain calls run on one serial queue (they block while macOS asks for permission, and order matters for sign-in and sign-out); library checks run on their own queue, because a share whose server has gone can block for a long time. The menu shows the last answers and checks again when it opens. While a check runs, only the newest request waits (`LatestCheck`), so a hung share doesn't pile up threads. The key check is not repeated on window focus: answering a Keychain question gives focus back, which would ask again.
 - **A job gets its keys while it is being read** (`JobServices.complete`), not when the disc is detected.
-- **Settings → Accounts saves only changed keys**, so a key the Keychain refused to show isn't wiped by saving another.
+- **Settings saves only changed secrets** (`SecretDrafts`, for Accounts and the webhook), so one that isn't loaded yet or that the Keychain refused to show isn't wiped by a Save.
+- **Plex sign-in, cancel and sign-out raise a counter** (`PlexAccount.generation`); whatever was still running drops its result, and deletes a token it saved after the cancel. URLSession reports a cancel as `URLError.cancelled`, not `CancellationError`.
+- **A new library address clears the last answer** at once, so an old server that hangs can't leave its result on show.
 - **Several drives:** each disc is its own job; reading runs side by side, ripping one at a time. The title window keeps its disc (`JobQueue.confirming`) until that one is dealt with; "Confirm…" switches it on purpose. Not tried with two real drives.
 - **A different subtitle file already in the library** is kept and reported as a warning; the film itself still never overwrites anything.

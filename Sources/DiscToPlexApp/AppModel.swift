@@ -10,7 +10,13 @@ final class AppModel {
     var settings: AppSettings {
         didSet {
             saveSettings()
-            if settings.destination != oldValue.destination { checkDestination() }
+            // The Movies folder isn't part of the check.
+            var old = oldValue.destination
+            old.moviesFolder = settings.destination.moviesFolder
+            if settings.destination != old {
+                destination = nil       // the last answer was about the old address
+                checkDestination()
+            }
         }
     }
     private(set) var tools = ToolStatus()

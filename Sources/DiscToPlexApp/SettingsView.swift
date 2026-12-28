@@ -192,12 +192,8 @@ struct SubtitleSettings: View {
 /// Secrets are read from and written to the Keychain directly; they are never part
 /// of `Settings`.
 struct AccountSettings: View {
-    let secrets: SecretStore
-    var onSave: () -> Void = {}
-    @State private var values: [SecretKey: String] = [:]
-    /// What the Keychain holds; nil until read. Only changes are saved, so a key that
-    /// couldn't be read is never wiped by saving another.
-    @State private var stored: [SecretKey: String]?
+    var onSave: () -> Void
+    @State private var drafts: SecretDrafts
     @State private var saved = false
     @State private var error: String?
 
@@ -207,6 +203,11 @@ struct AccountSettings: View {
         (.openSubtitlesUsername, "OpenSubtitles username", "Username", false),
         (.openSubtitlesPassword, "OpenSubtitles password", "Password", true),
     ]
+
+    init(secrets: SecretStore, onSave: @escaping () -> Void = {}) {
+        self.onSave = onSave
+        _drafts = State(initialValue: SecretDrafts(fields.map(\.0), secrets: secrets))
+    }
 
     var body: some View {
         Form {
@@ -229,35 +230,26 @@ struct AccountSettings: View {
                 Button("Save") { Task { await save() } }.keyboardShortcut(.defaultAction)
             }
         }
-        .disabled(stored == nil)
+        .disabled(!drafts.isLoaded)
         .formStyle(.grouped)
         .textFieldStyle(.roundedBorder)
         .task { await load() }
     }
 
     private func binding(_ key: SecretKey) -> Binding<String> {
-        Binding(get: { values[key] ?? "" }, set: { values[key] = $0; saved = false })
+        Binding(get: { drafts.text[key] ?? "" }, set: { drafts.text[key] = $0; saved = false })
     }
 
     private func load() async {
-        guard stored == nil else { return }
-        var found: [SecretKey: String] = [:]
+        let refused = await drafts.load()
         for (key, label, _, _) in fields {
-            do { found[key] = try await secrets.read(key) }
-            catch { self.error = "Could not read the \(label) from the Keychain: \(error)" }
+            if let reason = refused[key] { error = "Could not read the \(label) from the Keychain: \(reason)" }
         }
-        values = found
-        stored = found
     }
 
     private func save() async {
         do {
-            for (key, _, _, _) in fields {
-                let value = values[key]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                guard value != stored?[key] ?? "" else { continue }
-                try await secrets.write(value.isEmpty ? nil : value, for: key)
-                stored?[key] = value
-            }
+            try await drafts.save()
             error = nil
             saved = true
         } catch {
@@ -270,11 +262,17 @@ struct AccountSettings: View {
 /// Plex sign-in, server and library, and the Home Assistant webhook.
 struct PlexSettings: View {
     @Bindable var model: AppModel
-    @State private var webhook = ""
+    @State private var drafts: SecretDrafts
     @State private var webhookResult: String?
     @State private var sending = false
 
     private var account: PlexAccount { model.plex }
+    private let webhookKey = SecretKey.homeAssistantWebhookURL
+
+    init(model: AppModel) {
+        self.model = model
+        _drafts = State(initialValue: SecretDrafts([.homeAssistantWebhookURL], secrets: model.secrets))
+    }
 
     var body: some View {
         Form {
@@ -357,19 +355,21 @@ struct PlexSettings: View {
             }
             Section("Home Assistant") {
                 Toggle("Tell Home Assistant when a film is done or fails", isOn: $model.settings.behaviour.notifyHomeAssistant)
-                SecureField("Webhook URL", text: $webhook, prompt: Text("http://homeassistant.local:8123/api/webhook/…"))
+                SecureField("Webhook URL", text: Binding(get: { drafts.text[webhookKey] ?? "" }, set: { drafts.text[webhookKey] = $0 }),
+                            prompt: Text("http://homeassistant.local:8123/api/webhook/…"))
+                    .disabled(!drafts.isLoaded)
                     .onSubmit { Task { await saveWebhook() } }
                 HStack {
                     Button("Save") { Task { await saveWebhook() } }
+                        .disabled(!drafts.isLoaded)
                     Button("Send Test") {
                         sending = true
                         Task {
-                            await saveWebhook()
-                            webhookResult = await model.sendHomeAssistantTest()
+                            if await saveWebhook() { webhookResult = await model.sendHomeAssistantTest() }
                             sending = false
                         }
                     }
-                    .disabled(sending || webhook.isEmpty)
+                    .disabled(sending || drafts.trimmed(webhookKey).isEmpty)
                     if sending { ProgressView().controlSize(.small) }
                     Spacer()
                 }
@@ -381,7 +381,9 @@ struct PlexSettings: View {
         .formStyle(.grouped)
         .textFieldStyle(.roundedBorder)
         .task {
-            if let saved = await model.secrets.value(.homeAssistantWebhookURL), webhook.isEmpty { webhook = saved }
+            if let reason = await drafts.load()[webhookKey] { webhookResult = "Could not read the webhook URL from the Keychain: \(reason)" }
+        }
+        .task {
             await account.refresh()
             if case .signedIn = account.state {
                 await account.loadServers()
@@ -390,19 +392,18 @@ struct PlexSettings: View {
         }
     }
 
-    private func saveWebhook() async {
-        let value = webhook.trimmingCharacters(in: .whitespaces)
-        if value.isEmpty {
-            try? await model.secrets.write(nil, for: .homeAssistantWebhookURL)
-            webhookResult = nil
-            return
-        }
+    /// False when nothing usable was saved.
+    @discardableResult
+    private func saveWebhook() async -> Bool {
+        let value = drafts.trimmed(webhookKey)
         do {
-            _ = try HomeAssistantWebhook.validate(value)
-            try await model.secrets.write(value, for: .homeAssistantWebhookURL)
-            webhookResult = "Saved to the Keychain."
+            if !value.isEmpty { _ = try HomeAssistantWebhook.validate(value) }
+            try await drafts.save()
+            webhookResult = value.isEmpty ? nil : "Saved to the Keychain."
+            return !value.isEmpty
         } catch {
             webhookResult = "\(error)"
+            return false
         }
     }
 }

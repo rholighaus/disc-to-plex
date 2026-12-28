@@ -150,4 +150,109 @@ struct PlexAccountTests {
         guard case .failed = account.state else { Issue.record("expected failed, got \(account.state)"); return }
         #expect(try secrets.get(.plexToken) == nil)
     }
+
+    /// An account whose requests for `path` wait until `open()`, then get the fake's answer.
+    func gated(_ path: String, secrets: SecretStore) -> (account: PlexAccount, waiting: () -> Bool, open: () -> Void) {
+        let http = FakeHTTP(), gate = HTTPGate()
+        let account = PlexAccount(secrets: secrets, transport: { request in
+            if request.url?.path == path { await gate.wait() }
+            return try await http.transport(request)
+        }, pollInterval: .milliseconds(5))
+        return (account, { gate.isWaiting }, { gate.open() })
+    }
+
+    @Test func signOutDuringARefreshStays() async throws {
+        let secrets = InMemorySecretStore()
+        try secrets.set("USERTOKEN", for: .plexToken)
+        let (account, waiting, open) = gated("/api/v2/user", secrets: secrets)
+        let refresh = Task { await account.refresh() }
+        try await waitUntil { waiting() }
+        #expect(account.state == .checking)
+        account.signOut()
+        open()
+        await refresh.value
+        #expect(account.state == .signedOut)
+        try await waitUntil { (try? secrets.get(.plexToken)) == nil }
+    }
+
+    @Test func signOutWhileServersLoadLeavesNoneBehind() async throws {
+        let secrets = InMemorySecretStore()
+        try secrets.set("USERTOKEN", for: .plexToken)
+        let (account, waiting, open) = gated("/api/v2/resources", secrets: secrets)
+        let load = Task { await account.loadServers() }
+        try await waitUntil { waiting() }
+        account.signOut()
+        open()
+        await load.value
+        #expect(account.servers.isEmpty && account.message == nil && !account.busy)
+    }
+
+    /// URLSession answers a cancel with `URLError.cancelled`, not `CancellationError`.
+    @Test func cancellingARequestIsNotAnError() async throws {
+        let gate = HTTPGate(), http = FakeHTTP()
+        let account = PlexAccount(secrets: InMemorySecretStore(), transport: { request in
+            if request.url?.path == "/api/v2/pins/7" { await gate.wait(); throw URLError(.cancelled) }
+            return try await http.transport(request)
+        }, pollInterval: .milliseconds(5))
+        account.signIn { _ in }
+        try await waitUntil { gate.isWaiting }
+        account.cancelSignIn()
+        gate.open()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(account.state == .signedOut)
+    }
+
+    @Test func cancellingWhileTheTokenIsSavedKeepsNothing() async throws {
+        let secrets = SlowTokenSecrets()
+        let account = PlexAccount(secrets: secrets, transport: FakeHTTP().transport, pollInterval: .milliseconds(5))
+        account.signIn { _ in }
+        try await waitUntil { secrets.isSaving }
+        account.cancelSignIn()
+        secrets.gate.signal()
+        try await waitUntil { secrets.tokenWrites == ["USERTOKEN", nil] }
+        #expect(account.state == .signedOut)
+        #expect(try secrets.get(.plexToken) == nil)
+    }
+
+    @Test func reopeningSettingsLeavesASignInAlone() async throws {
+        let (account, waiting, open) = gated("/api/v2/pins/7", secrets: InMemorySecretStore())
+        account.signIn { _ in }
+        try await waitUntil { waiting() }
+        await account.refresh()
+        guard case .waiting = account.state else { Issue.record("expected waiting, got \(account.state)"); return }
+        open()
+        try await waitUntil { account.state == .signedIn("someone") }
+    }
+}
+
+final class HTTPGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    var isWaiting: Bool { lock.withLock { !waiters.isEmpty } }
+    func wait() async {
+        await withCheckedContinuation { c in
+            let go = lock.withLock { if !opened { waiters.append(c) }; return opened }
+            if go { c.resume() }
+        }
+    }
+    func open() {
+        let ready = lock.withLock { opened = true; defer { waiters = [] }; return waiters }
+        ready.forEach { $0.resume() }
+    }
+}
+
+/// Saving a Plex token waits for the gate, like macOS's permission question.
+final class SlowTokenSecrets: SecretStore, @unchecked Sendable {
+    let gate = DispatchSemaphore(value: 0)
+    private let inner = InMemorySecretStore(), lock = NSLock()
+    private var saving = false, writes: [String?] = []
+    var isSaving: Bool { lock.withLock { saving } }
+    var tokenWrites: [String?] { lock.withLock { writes } }
+    func get(_ key: SecretKey) throws -> String? { try inner.get(key) }
+    func set(_ value: String?, for key: SecretKey) throws {
+        if key == .plexToken, value != nil { lock.withLock { saving = true }; gate.wait() }
+        try inner.set(value, for: key)
+        if key == .plexToken { lock.withLock { writes.append(value) } }
+    }
 }

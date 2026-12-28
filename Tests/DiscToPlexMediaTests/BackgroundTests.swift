@@ -103,4 +103,79 @@ struct BackgroundTests {
         try await waitUntil { b.state == .processing }
         q.cancel(b)
     }
+
+    /// A dead share must hold only the job: with the library queue blocked, the main actor
+    /// goes on and the rip hasn't started.
+    @Test func theDuplicateCheckIsOffTheMainThread() async throws {
+        let s = try services("dead-share")
+        let q = JobQueue { s }
+        let job = q.add(disc(1))
+        try await waitUntil { job.state == .needsConfirmation }
+        let gate = DispatchSemaphore(value: 0)
+        BackgroundWork.files.async(flags: .barrier) { gate.wait() }
+        q.confirm(job, movie: TMDBMovie(id: 1, title: "A", runtime: 100))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(job.state == .ripping && job.step == "Checking the library")
+        gate.signal()
+        try await waitUntil { job.state == .processing }
+        q.cancel(job)
+    }
+
+    @Test func keychainCallsRunOneAtATime() async throws {
+        let secrets = CountingSecrets()
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<4 {
+                group.addTask { _ = await secrets.value(.plexToken) }
+                group.addTask { try? await secrets.write("x", for: .plexToken) }
+                group.addTask { await BackgroundWork.withKeychain { _ = try? secrets.get(.tmdbCredential) } }
+            }
+        }
+        #expect(secrets.calls == 12 && secrets.mostAtOnce == 1)
+    }
+
+    @Test func savingNeverWipesWhatWasNotShown() async throws {
+        let secrets = RefusingSecrets(refused: .homeAssistantWebhookURL)
+        try secrets.set("http://ha.test/api/webhook/OLD", for: .homeAssistantWebhookURL)
+        try secrets.set("KEY", for: .tmdbCredential)
+        let drafts = SecretDrafts([.homeAssistantWebhookURL, .tmdbCredential], secrets: secrets)
+        try await drafts.save()                                  // before loading
+        #expect(!drafts.isLoaded && secrets.held[.tmdbCredential] == "KEY")
+        let refused = await drafts.load()
+        #expect(drafts.isLoaded && Array(refused.keys) == [.homeAssistantWebhookURL])
+        #expect(drafts.text[.tmdbCredential] == "KEY")
+        try await drafts.save()                                  // the refused one shows empty
+        #expect(secrets.held[.homeAssistantWebhookURL] == "http://ha.test/api/webhook/OLD")
+        drafts.text[.homeAssistantWebhookURL] = " http://ha.test/api/webhook/NEW\n"
+        drafts.text[.tmdbCredential] = ""                        // cleared on purpose
+        try await drafts.save()
+        #expect(secrets.held == [.homeAssistantWebhookURL: "http://ha.test/api/webhook/NEW"])
+    }
+}
+
+final class CountingSecrets: SecretStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var running = 0
+    private(set) var calls = 0, mostAtOnce = 0
+    private func call() {
+        lock.withLock { running += 1; calls += 1; mostAtOnce = max(mostAtOnce, running) }
+        Thread.sleep(forTimeInterval: 0.01)
+        lock.withLock { running -= 1 }
+    }
+    func get(_ key: SecretKey) throws -> String? { call(); return nil }
+    func set(_ value: String?, for key: SecretKey) throws { call() }
+}
+
+/// Refuses to show one key, as after "Deny".
+final class RefusingSecrets: SecretStore, @unchecked Sendable {
+    struct Denied: Error {}
+    let refused: SecretKey
+    private let lock = NSLock()
+    private var values: [SecretKey: String] = [:]
+    init(refused: SecretKey) { self.refused = refused }
+    var held: [SecretKey: String] { lock.withLock { values } }
+    func get(_ key: SecretKey) throws -> String? {
+        if key == refused { throw Denied() }
+        return held[key]
+    }
+    func set(_ value: String?, for key: SecretKey) throws { lock.withLock { values[key] = value } }
 }

@@ -27,6 +27,9 @@ public final class PlexAccount {
     @ObservationIgnored let transport: HTTPTransport
     @ObservationIgnored let pollInterval: Duration
     @ObservationIgnored private var signInTask: Task<Void, Never>?
+    /// Goes up with every sign-in, cancel and sign-out. Whatever was still running then is
+    /// outdated: it must not change what Settings shows or leave a token behind.
+    @ObservationIgnored private var generation = 0
 
     public init(secrets: SecretStore, transport: @escaping HTTPTransport = HTTPTransports.urlSession,
                 pollInterval: Duration = .seconds(1)) {
@@ -47,16 +50,25 @@ public final class PlexAccount {
         return PlexClient(clientIdentifier: id!, transport: transport)
     }
 
-    /// Checks the stored token (on opening Settings).
+    /// Checks the stored token (on opening Settings). Leaves a running sign-in alone.
     public func refresh() async {
-        guard let token = await token() else { state = .signedOut; return }
+        guard signInTask == nil else { return }
+        let mine = generation
         state = .checking
+        guard let token = await token() else {
+            if mine == generation { state = .signedOut }
+            return
+        }
+        guard mine == generation else { return }
         do {
-            state = .signedIn(try await client().username(token: token))
+            let name = try await client().username(token: token)
+            if mine == generation { state = .signedIn(name) }
         } catch PlexClient.ClientError.unauthorized {
+            guard mine == generation else { return }
             await forgetTokens()
-            state = .failed("Plex no longer accepts the sign-in. Sign in again.")
+            if mine == generation { state = .failed("Plex no longer accepts the sign-in. Sign in again.") }
         } catch {
+            guard mine == generation else { return }
             // Offline or plex.tv down: keep the token.
             state = .signedIn("your Plex account")
             message = "plex.tv is not reachable just now."
@@ -65,10 +77,13 @@ public final class PlexAccount {
 
     public func signIn(open: @escaping @MainActor (URL) -> Void) {
         signInTask?.cancel()
+        generation += 1
+        let mine = generation
         signInTask = Task {
             do {
                 let client = try await client()
                 let pin = try await client.createPin()
+                guard mine == generation else { return }
                 let url = client.authURL(for: pin)
                 state = .waiting(url)
                 open(url)
@@ -76,22 +91,33 @@ public final class PlexAccount {
                 while ContinuousClock.now < deadline {
                     try await Task.sleep(for: pollInterval)
                     if let token = try await client.checkPin(id: pin.id).authToken, !token.isEmpty {
+                        guard mine == generation else { return }
                         try await secrets.write(token, for: .plexToken)
-                        state = .signedIn(try await client.username(token: token))
+                        // Cancelled while it was being saved. A newer sign-in can't have saved
+                        // its own token yet: it reads the Keychain first, after this write.
+                        guard mine == generation else { return await forgetTokens() }
+                        let name = try await client.username(token: token)
+                        guard mine == generation else { return }
+                        state = .signedIn(name)
+                        signInTask = nil
                         await loadServers()
                         return
                     }
                 }
-                state = .failed("The sign-in code expired. Try again.")
-            } catch is CancellationError {
-                // Whoever cancelled (Cancel, Sign Out, a new sign-in) set the state.
+                throw SignInExpired()
             } catch {
-                state = .failed("Sign-in failed: \(error)")
+                // Whoever cancelled (Cancel, Sign Out, a new sign-in) set the state.
+                guard mine == generation else { return }
+                signInTask = nil
+                state = .failed(error is SignInExpired ? "The sign-in code expired. Try again." : "Sign-in failed: \(error)")
             }
         }
     }
 
+    private struct SignInExpired: Error {}
+
     public func cancelSignIn() {
+        generation += 1
         signInTask?.cancel()
         signInTask = nil
         state = .signedOut
@@ -102,6 +128,7 @@ public final class PlexAccount {
         Task { await forgetTokens() }
         servers = []
         sections = []
+        message = nil
     }
 
     private func forgetTokens() async {
@@ -110,30 +137,44 @@ public final class PlexAccount {
     }
 
     public func loadServers() async {
-        guard let token = await token() else { return }
+        let mine = generation
+        guard let token = await token(), mine == generation else { return }
         busy = true
         defer { busy = false }
         do {
-            servers = try await client().servers(token: token)
+            let found = try await client().servers(token: token)
+            guard mine == generation else { return }
+            servers = found
             message = servers.isEmpty ? "No Plex servers on this account." : nil
         } catch {
-            message = "Could not list servers: \(error)"
+            if mine == generation { message = "Could not list servers: \(error)" }
         }
     }
 
     /// Finds an address that answers, stores the server's token, and returns the address.
     public func choose(_ server: PlexClient.Server) async -> URL? {
-        guard let userToken = await token() else { return nil }
+        let mine = generation
+        guard let userToken = await token(), mine == generation else { return nil }
         let serverToken = server.accessToken ?? userToken
         busy = true
         defer { busy = false }
         message = "Looking for \(server.name)…"
         let client: PlexClient
-        do { client = try await self.client() } catch { message = "\(error)"; return nil }
+        do { client = try await self.client() } catch {
+            if mine == generation { message = "\(error)" }
+            return nil
+        }
         for connection in server.connections {
             guard let url = URL(string: connection.uri) else { continue }
-            if await client.reachable(url, token: serverToken) {
+            let answers = await client.reachable(url, token: serverToken)
+            guard mine == generation else { return nil }
+            if answers {
                 try? await secrets.write(serverToken, for: .plexServerToken)
+                // Signed out meanwhile: the sign-out's own deletion may have come first.
+                guard mine == generation else {
+                    try? await secrets.write(nil, for: .plexServerToken)
+                    return nil
+                }
                 message = nil
                 await loadSections(server: url)
                 return url
@@ -144,15 +185,19 @@ public final class PlexAccount {
     }
 
     public func loadSections(server: URL) async {
+        let mine = generation
         var stored = await secrets.value(.plexServerToken)
         if stored == nil { stored = await token() }
-        guard let token = stored else { return }
+        guard let token = stored, mine == generation else { return }
         busy = true
         defer { busy = false }
         do {
-            sections = try await client().sections(server: server, token: token).filter { $0.type == "movie" }
+            let found = try await client().sections(server: server, token: token).filter { $0.type == "movie" }
+            guard mine == generation else { return }
+            sections = found
             message = sections.isEmpty ? "This server has no film libraries." : nil
         } catch {
+            guard mine == generation else { return }
             sections = []
             message = "Could not list libraries: \(error)"
         }
