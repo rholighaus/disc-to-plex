@@ -167,6 +167,11 @@ struct JobRow: View {
             }
             Text(status).font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            if job.ejectsAfterUnlock {
+                Label("The disc will be ejected when you unlock your Mac.", systemImage: "lock.fill")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             ForEach(job.warnings, id: \.self) { warning in
                 Label(warning, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.orange)

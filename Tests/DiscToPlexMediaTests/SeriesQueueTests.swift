@@ -49,12 +49,23 @@ final class SteppedReader: DiscReading, @unchecked Sendable {
 final class EjectRecorder: ActionPerformer, @unchecked Sendable {
     private let lock = NSLock()
     private var log: [String] = []
+    private var refusals: [ProcessError] = []
+    /// The next ejects fail with these, one each.
+    func refuse(_ errors: ProcessError...) { lock.withLock { refusals = errors } }
+    /// Runs during an eject, before it answers.
+    var duringEject: (@Sendable () async -> Void)?
     let others: LivePerformer
     init(_ others: LivePerformer) { self.others = others }
     var isDryRun: Bool { false }
     var ejects: [String] { lock.withLock { log } }
     func perform(_ action: Action, progress: (@Sendable (String) -> Void)?) async throws {
-        if case .eject(let device) = action { try Task.checkCancellation(); lock.withLock { log.append(device) }; return }
+        if case .eject(let device) = action {
+            try Task.checkCancellation()
+            lock.withLock { log.append(device) }
+            await duringEject?()
+            if let error = lock.withLock({ refusals.isEmpty ? nil : refusals.removeFirst() }) { throw error }
+            return
+        }
         try await others.perform(action, progress: progress)
     }
 }
@@ -82,6 +93,7 @@ struct SeriesQueueTests {
             return s
         }
         queue.ripRetryDelay = .milliseconds(1)
+        queue.unlockDelay = .milliseconds(1)
     }
 
     func confirmed() async throws -> [Job] {
@@ -135,6 +147,71 @@ struct SeriesQueueTests {
         queue.cancelDisc(jobs[1])
         try await waitUntil { !queue.isBusy }
         #expect(performer.ejects == ["disktest9"] && jobs.allSatisfy(\.warnings.isEmpty))
+    }
+
+    /// What `diskutil` said when the screen was locked, word for word.
+    static let locked = ProcessError.nonZeroExit(tool: "diskutil", code: 1, stderrTail: """
+        Unmount of disk4 failed: at least one volume could not be unmounted
+        Unmount was dissented by PID 635 (/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow)
+        Dissenter parent PPID 1 (/sbin/launchd)
+        """)
+
+    func rippedWhileLocked() async throws -> Job {
+        reader.gate.open()
+        let jobs = try await confirmed()
+        try await waitUntil { jobs.allSatisfy { $0.state == .done } && !queue.isBusy }
+        return try #require(jobs.last)
+    }
+
+    @Test func aLockedScreenDelaysTheEject() async throws {
+        performer.refuse(Self.locked, Self.locked)      // the second one just after the unlock
+        let job = try await rippedWhileLocked()
+        #expect(job.ejectsAfterUnlock && job.warnings.isEmpty && performer.ejects.count == 1 && queue.holdsUpdates)
+        queue.screenUnlocked()
+        try await waitUntil { performer.ejects.count == 3 }
+        try await waitUntil { !queue.holdsUpdates }
+        #expect(!job.ejectsAfterUnlock && job.warnings.isEmpty)
+        queue.screenUnlocked()                          // nothing left to do
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(performer.ejects.count == 3)
+    }
+
+    @Test func aDiscTakenOutByHandIsForgotten() async throws {
+        performer.refuse(Self.locked)
+        let job = try await rippedWhileLocked()
+        queue.discRemoved(bsdName: "disktest9")
+        #expect(!job.ejectsAfterUnlock && !queue.holdsUpdates)
+        queue.screenUnlocked()                          // the next disc has the same device name
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(performer.ejects.count == 1)
+    }
+
+    @Test func anotherReasonAfterTheUnlockIsShown() async throws {
+        let busy = ProcessError.nonZeroExit(tool: "diskutil", code: 1, stderrTail: "Unmount was dissented by PID 612 (/Applications/Player.app/Contents/MacOS/Player)")
+        performer.refuse(Self.locked, busy)
+        let job = try await rippedWhileLocked()
+        queue.screenUnlocked()
+        try await waitUntil { !job.warnings.isEmpty }
+        #expect(!job.ejectsAfterUnlock && job.warnings[0].contains("Player") && performer.ejects.count == 2)
+    }
+
+    /// Unlocked between the refusal and its arrival: that unlock counts.
+    @Test func anUnlockDuringTheRefusalCounts() async throws {
+        performer.refuse(Self.locked)
+        let queue = queue
+        performer.duringEject = { await queue.screenUnlocked() }
+        let job = try await rippedWhileLocked()
+        try await waitUntil { performer.ejects.count == 2 && !job.ejectsAfterUnlock }
+        #expect(job.warnings.isEmpty)
+    }
+
+    @Test func unlockNotificationsArrive() async throws {
+        let name = "disc-to-plex.test.\(UUID().uuidString)"
+        var count = 0
+        let watcher = UnlockWatcher(name: name) { count += 1 }
+        DistributedNotificationCenter.default().postNotificationName(.init(name), object: "501", userInfo: nil, deliverImmediately: true)
+        try await waitUntil { count == 1 }
+        withExtendedLifetime(watcher) {}
     }
 
     @Test func episodesAlreadyThereAreSkipped() async throws {

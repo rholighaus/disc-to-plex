@@ -1,17 +1,17 @@
 # Disc to Plex
 
-A macOS menu-bar app for Apple Silicon. Insert a DVD or Blu-ray and confirm the film title; the app does the rest:
+A macOS menu-bar app for Apple Silicon. Insert a DVD or Blu-ray and confirm the film or the episodes; the app does the rest:
 
-1. rips the main feature with MakeMKV,
+1. rips the main feature, or each episode, with MakeMKV,
 2. encodes it to HEVC 10-bit with the Mac's hardware encoder (or keeps it untouched, if you prefer),
 3. writes English subtitles as `.srt` files next to the film (read from the disc with OCR, or downloaded from OpenSubtitles),
-4. names it the way Plex expects: `Title (Year) {tmdb-ID}/Title (Year) {tmdb-ID}.mkv`,
+4. names it the way Plex expects: `Title (Year) {tmdb-ID}/Title (Year) {tmdb-ID}.mkv`, or `Series (Year) {tmdb-ID}/Season 01/Series (Year) - s01e01 - Episode.mkv`,
 5. copies it to your Plex library over SMB or to a local folder,
 6. asks Plex to scan the new folder, and ejects the disc.
 
 The output is chosen so that an Apple TV and typical smart-TV Plex apps play it directly, without Plex transcoding. See [docs/BRIEF.md](docs/BRIEF.md) for the full specification and [docs/DECISIONS.md](docs/DECISIONS.md) for what was verified along the way.
 
-**Status:** early, but in daily use with DVDs. Blu-ray and 4K quality settings are not calibrated yet. [Download the latest version](https://github.com/rholighaus/disc-to-plex/releases/latest), or build it yourself.
+**Status:** early, but in daily use. The quality settings were tuned on a few DVDs and one Blu-ray; 4K is not calibrated yet. [Download the latest version](https://github.com/rholighaus/disc-to-plex/releases/latest), or build it yourself.
 
 Ripping copy-protected discs may not be legal where you live. This app only drives MakeMKV and ffmpeg.
 
@@ -20,7 +20,7 @@ Ripping copy-protected discs may not be legal where you live. This app only driv
 - A Mac with Apple Silicon (M1 or later) and macOS 14 Sonoma or later.
 - An optical drive that MakeMKV supports. USB drives work; give them a good cable and port, since a drive that drops out mid-rip fails the rip.
 - [MakeMKV](https://www.makemkv.com), installed in `/Applications`. It needs a registration key, or the free beta key while MakeMKV is in beta; see its website. Open it once and read a disc with it, to be sure it works on its own.
-- A Plex Media Server with a films library, and a way to write into that library's folder: an SMB share (for example on a NAS) or a folder on this Mac.
+- A Plex Media Server with a films library (and a TV library, if you want to rip series), and a way to write into that library's folder: an SMB share (for example on a NAS) or a folder on this Mac.
 - A [TMDB](https://www.themoviedb.org/settings/api) API key or read access token (free), for title suggestions.
 - Optional: an [OpenSubtitles](https://www.opensubtitles.com/consumers) API key and account, for films whose disc has no English subtitles.
 
@@ -97,9 +97,9 @@ To check everything first, `make test` runs the test suite.
 Disc to Plex lives in the menu bar (an optical-drive icon); it has no Dock icon. Click the icon, then the gear button at the bottom of its menu to open Settings.
 
 1. **Accounts:** paste your TMDB key, and the OpenSubtitles key, username and password if you have them. They are stored in the macOS Keychain, never in a file.
-2. **General → Library:** choose **SMB share** and enter the share, such as `smb://nas.local/media`, then click **Connect**; or choose **Local folder**. Set **Movies folder** to the folder Plex reads films from, or leave it empty if that is the top of the share.
-3. **Plex:** click **Sign in with Plex…** and approve the app in your browser. Then pick your server and your films library, so the app can ask Plex to scan new films.
-4. **Encoding** and **Subtitles:** the defaults suit most people. DVDs are encoded at quality 53, which gives files of roughly 1–3 GB per film.
+2. **General → Library:** choose **SMB share** and enter the share, such as `smb://nas.local/media`, then click **Connect**; or choose **Local folder**. Set **Movies folder** to the folder Plex reads films from, or leave it empty if that is the top of the share. For TV discs, fill in **TV series** below it the same way.
+3. **Plex:** click **Sign in with Plex…** and approve the app in your browser. Then pick your server and your films library, and your TV library if you have one, so the app can ask Plex to scan what is new.
+4. **Encoding** and **Subtitles:** the defaults suit most people. DVDs are encoded at quality 53, which gives files of roughly 1–3 GB per film; HD at 56.
 
 The app starts in **dry-run** mode: it reads discs, suggests titles and shows what it would do, but writes, copies and deletes nothing. Try a disc that way first; when the plan looks right, switch **Dry run** off under **General**.
 
@@ -113,9 +113,11 @@ These answers survive updates, and also rebuilds if you built the app with the s
 
 ## Using it
 
-Insert a disc. A **Confirm Title** window opens with the suggested film, its poster and year. Press Return to accept, double-click another match, or type a different title to search. That is the only step that needs you; the menu shows progress, and a notification says when the film is in Plex.
+Insert a disc. A **Confirm Title** window opens with the suggested film, its poster and year. Click **Confirm** to accept, double-click another match, or type a different title to search. If the film is already in your library, the window compares your file with the disc, and you choose whether to skip, replace or keep both. That is the only step that needs you; the menu shows progress, and a notification says when the film is in Plex.
 
-While one disc encodes you can insert the next. Before each rip the app checks that the disk has room for it; if earlier films still need the space, the disc waits its turn. With more than one drive you can load several discs at once: confirm each film, and they are ripped one after another. The Mac stays awake while the app is working (you can turn that off under **General**), but closing a laptop's lid still puts it to sleep. If the library share is unreachable when a film is ready, the encoded film is kept and the menu offers **Retry Copy**. If the drive disconnects during a rip, put the same disc back and choose **Rip Again**.
+For a TV disc, switch the window to **TV Series** (it does so by itself when the disc looks like one). Check the series, the season and which episode each title is, then confirm; the episodes are ripped one after another.
+
+While one disc encodes you can insert the next. Before each rip the app checks that the disk has room for it; if earlier films still need the space, the disc waits its turn. With more than one drive you can load several discs at once: confirm each film, and they are ripped one after another. The Mac stays awake while the app is working (you can turn that off under **General**), but closing a laptop's lid still puts it to sleep. If the library share is unreachable when a film is ready, the encoded film is kept and the menu offers **Retry Copy**. If the drive disconnects during a rip, put the same disc back and choose **Rip Again**. The disc is ejected once it is ripped; if the Mac is locked at that moment, macOS doesn't allow it, and the disc comes out when you unlock.
 
 ## Updating
 

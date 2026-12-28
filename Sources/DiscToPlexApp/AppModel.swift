@@ -47,6 +47,7 @@ final class AppModel {
     @ObservationIgnored let secrets: SecretStore
     @ObservationIgnored private let store: SettingsStore
     @ObservationIgnored private var watcher: DiscWatcher?
+    @ObservationIgnored private var unlockWatcher: UnlockWatcher?
     /// nil in snapshot mode, which must not post real notifications.
     @ObservationIgnored private var notifier: Notifier?
     @ObservationIgnored private let sleepBlocker = SleepBlocker()
@@ -87,6 +88,7 @@ final class AppModel {
         watcher?.onInsert = { [weak self] disc in self?.queue.add(disc) }
         watcher?.onRemove = { [weak self] bsd in self?.queue.discRemoved(bsdName: bsd) }
         watcher?.start()
+        unlockWatcher = UnlockWatcher { [weak self] in self?.queue.screenUnlocked() }
         notifier?.requestPermission()
         updateSleepBlocker()
     }

@@ -31,6 +31,12 @@ public enum ProcessError: Error, Equatable, CustomStringConvertible {
         case .crashed(let tool, let signal): return "\(tool) crashed (signal \(signal))"
         }
     }
+
+    /// `diskutil` names who refused an eject; the lock screen belongs to loginwindow.
+    var isRefusedByLockScreen: Bool {
+        guard case .nonZeroExit("diskutil", _, let said) = self else { return false }
+        return said.contains("dissented") && said.contains("/loginwindow.app/")
+    }
 }
 
 public protocol ProcessRunning: Sendable {

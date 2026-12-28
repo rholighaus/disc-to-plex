@@ -152,6 +152,8 @@ public final class Job: Identifiable {
     /// What the user should see in the menu (a failed eject, missing subtitles), unlike
     /// `notes`, which also log every routine step.
     public internal(set) var warnings: [String] = []
+    /// macOS refused to eject the disc because the screen is locked; it comes out after that.
+    public internal(set) var ejectsAfterUnlock = false
 
     public var isDryRun: Bool { services.performer.isDryRun }
 
@@ -202,6 +204,11 @@ public final class JobQueue {
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
     /// Before a failed rip's second try; shorter in tests.
     @ObservationIgnored var ripRetryDelay: Duration = .seconds(5)
+    /// Discs to eject once the screen is unlocked, by device (`disk4`).
+    private var waitingEjects: [String: Job] = [:]
+    @ObservationIgnored private var unlocks = 0
+    /// Between the unlock and each try; shorter in tests.
+    @ObservationIgnored var unlockDelay: Duration = .seconds(2)
     @ObservationIgnored let currentYear = Calendar.current.component(.year, from: Date())
 
     /// `freeSpace` is replaced in tests.
@@ -213,8 +220,9 @@ public final class JobQueue {
 
     public var isBusy: Bool { hasActiveWork || jobs.contains { !$0.state.isFinished } }
 
-    /// Quitting now would lose something: work in progress, or a film "Rip Again" still knows.
-    public var holdsUpdates: Bool { isBusy || jobs.contains { $0.canResume } }
+    /// Quitting now would lose something: work in progress, a film "Rip Again" still knows, or
+    /// a disc still to be ejected.
+    public var holdsUpdates: Bool { isBusy || jobs.contains { $0.canResume } || !waitingEjects.isEmpty }
 
     private var hasActiveWork: Bool { ripping != nil || processing != nil || !delivering.isEmpty || !cleaning.isEmpty }
 
@@ -390,6 +398,8 @@ public final class JobQueue {
 
     /// The disc is out of the drive, or the drive is gone. Whatever is already ripped goes on.
     public func discRemoved(bsdName: String) {
+        // The next disc gets the same device name and must not be ejected in its place.
+        waitingEjects.removeValue(forKey: bsdName)?.ejectsAfterUnlock = false
         let affected = jobs.filter { $0.disc.bsdName == bsdName && !$0.state.isFinished }
         if let job = affected.first(where: { $0.state == .ripping }) { driveLost(job) }
         for job in affected {
@@ -742,12 +752,36 @@ public final class JobQueue {
     private func ejectIfWanted(_ job: Job) async {
         guard job.services.config.settings.behaviour.ejectWhenDone, case .device = job.disc.source,
               let device = job.disc.bsdName else { return }
+        let before = unlocks
         do {
             try await job.services.performer.perform(.eject(device: device))
             if job.isDryRun { job.notes.append("Dry run: would eject the disc.") }
+        } catch let error as ProcessError where error.isRefusedByLockScreen {
+            waitingEjects[device] = job
+            job.ejectsAfterUnlock = true
+            // Unlocked while macOS was still refusing: nobody will tell us again.
+            if unlocks != before { Task { await ejectWaiting(device) } }
         } catch {
             job.notes.append("Could not eject the disc: \(error)")
             job.warnings.append("Could not eject the disc: \(error)")
+        }
+    }
+
+    /// The user unlocked the Mac: discs that couldn't be ejected before come out now.
+    public func screenUnlocked() {
+        unlocks += 1
+        for device in waitingEjects.keys { Task { await ejectWaiting(device) } }
+    }
+
+    /// Three tries, as the lock screen may take a moment to let go. If it still refuses (locked
+    /// again), the disc waits for the next unlock.
+    private func ejectWaiting(_ device: String) async {
+        for _ in 1...3 {
+            try? await Task.sleep(for: unlockDelay)
+            // Gone from the list: taken out by hand, or ejected after another unlock.
+            guard let job = waitingEjects.removeValue(forKey: device) else { return }
+            job.ejectsAfterUnlock = false
+            await ejectIfWanted(job)
         }
     }
 
