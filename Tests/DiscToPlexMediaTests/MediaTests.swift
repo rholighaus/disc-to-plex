@@ -160,7 +160,7 @@ struct FilmPipelineTests {
         let root = try makeTempDir()
         let log = ActionLog()
         let pipeline = FilmPipeline(performer: DryRunPerformer(log: log), log: log)
-        let report = try await pipeline.run(FilmJob(rippedFile: try sample("sample-bluray.mkv"), movie: movie, discKind: .bluray), config: config(root))
+        let report = try await pipeline.run(FilmJob(rippedFile: try sample("sample-bluray.mkv"), item: .film(movie), discKind: .bluray), config: config(root))
 
         #expect(report.dryRun)
         #expect(report.videoPath.path.hasSuffix("library/Movies/Sample - The Film (2020) {tmdb-4242}/Sample - The Film (2020) {tmdb-4242}.mkv"))
@@ -185,7 +185,7 @@ struct FilmPipelineTests {
         let log = ActionLog()
         await #expect(throws: PipelineError.alreadyInLibrary(existing)) {
             try await FilmPipeline(performer: DryRunPerformer(log: log), log: log)
-                .run(FilmJob(rippedFile: try sample("sample-bluray.mkv"), movie: movie, discKind: .bluray), config: cfg)
+                .run(FilmJob(rippedFile: try sample("sample-bluray.mkv"), item: .film(movie), discKind: .bluray), config: cfg)
         }
         #expect(log.actions.isEmpty)
     }
@@ -197,7 +197,7 @@ struct FilmPipelineTests {
         let log = ActionLog()
         let performer = LivePerformer(removableRoots: [cfg.workingFolder], log: log)
         let report = try await FilmPipeline(performer: performer, log: log)
-            .run(FilmJob(rippedFile: try sample("sample-bluray.mkv"), movie: movie, discKind: .bluray), config: cfg)
+            .run(FilmJob(rippedFile: try sample("sample-bluray.mkv"), item: .film(movie), discKind: .bluray), config: cfg)
 
         let fm = FileManager.default
         #expect(fm.fileExists(atPath: report.videoPath.path))
@@ -226,7 +226,7 @@ struct FilmPipelineTests {
         let cfg = config(root)
         let log = ActionLog()
         let report = try await FilmPipeline(performer: LivePerformer(removableRoots: [cfg.workingFolder], log: log), log: log)
-            .run(FilmJob(rippedFile: try sample("sample-dvd-interlaced.mkv"), movie: movie, discKind: .dvd), config: cfg)
+            .run(FilmJob(rippedFile: try sample("sample-dvd-interlaced.mkv"), item: .film(movie), discKind: .dvd), config: cfg)
 
         #expect(report.scanType == .interlaced)
         let out = try await probe(report.videoPath)
@@ -271,7 +271,7 @@ struct FilmPipelineTests {
         let log = ActionLog()
         let fake = FakeDownloader(files: [7: Self.srt(count: 12, over: 4.5, text: "Line")])
         let report = try await FilmPipeline(performer: DryRunPerformer(log: log), log: log, downloader: fake)
-            .run(FilmJob(rippedFile: try sample("sample-dvd-interlaced.mkv"), movie: movie, discKind: .dvd), config: config(root))
+            .run(FilmJob(rippedFile: try sample("sample-dvd-interlaced.mkv"), item: .film(movie), discKind: .dvd), config: config(root))
 
         #expect(await fake.downloads.isEmpty)
         let query = try #require(await fake.queries.first)
@@ -289,7 +289,7 @@ struct FilmPipelineTests {
         let log = ActionLog()
         let fake = FakeDownloader(files: [1: Self.srt(count: 12, over: 600, text: "Wrong"), 2: Self.srt(count: 12, over: 4.5, text: "Right")])
         let report = try await FilmPipeline(performer: LivePerformer(removableRoots: [cfg.workingFolder], log: log), log: log, downloader: fake)
-            .run(FilmJob(rippedFile: try sample("sample-dvd-interlaced.mkv"), movie: movie, discKind: .dvd), config: cfg)
+            .run(FilmJob(rippedFile: try sample("sample-dvd-interlaced.mkv"), item: .film(movie), discKind: .dvd), config: cfg)
 
         #expect(await fake.downloads == [1, 2])
         let sdh = try String(contentsOf: try #require(report.subtitlePaths[.sdh]), encoding: .utf8)
@@ -315,7 +315,7 @@ struct FilmPipelineTests {
         let cfg = PipelineConfig(settings: Settings(), destinationRoot: root.appending(path: "library"), workingFolder: root.appending(path: "work"))
         let log = ActionLog()
         let report = try await FilmPipeline(performer: LivePerformer(removableRoots: [cfg.workingFolder], log: log), log: log)
-            .run(FilmJob(rippedFile: rip, movie: movie, discKind: .bluray), config: cfg)
+            .run(FilmJob(rippedFile: rip, item: .film(movie), discKind: .bluray), config: cfg)
 
         let forced = SRTParser.parse(try String(contentsOf: try #require(report.subtitlePaths[.forced]), encoding: .utf8))
         #expect(forced.map(\.text) == ["Où est la gare?"])
@@ -340,7 +340,7 @@ struct FilmPipelineTests {
         let cfg = PipelineConfig(settings: Settings(), destinationRoot: root.appending(path: "library"), workingFolder: root.appending(path: "work"))
         let log = ActionLog()
         let report = try await FilmPipeline(performer: LivePerformer(removableRoots: [cfg.workingFolder], log: log), log: log)
-            .run(FilmJob(rippedFile: rip, movie: movie, discKind: .bluray), config: cfg)
+            .run(FilmJob(rippedFile: rip, item: .film(movie), discKind: .bluray), config: cfg)
         #expect(report.subtitlePaths[.forced] == nil)
         #expect(report.missingSubtitles[.forced] == nil)
         #expect(report.notes.contains { $0.contains("no forced lines") })

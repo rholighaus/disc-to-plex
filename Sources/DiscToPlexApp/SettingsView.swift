@@ -49,24 +49,8 @@ struct GeneralSettings: View {
                 Text("Reads discs and plans everything, but writes, moves and deletes nothing. On by default, and switched back on when settings are imported.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Library") {
-                Picker("Destination", selection: $model.settings.destination.kind) {
-                    Text("SMB share").tag(AppSettings.Destination.Kind.smb)
-                    Text("Local folder").tag(AppSettings.Destination.Kind.local)
-                }
-                if model.settings.destination.kind == .smb {
-                    TextField("Share", text: $model.settings.destination.smbURL, prompt: Text("smb://server/share"))
-                    ConnectRow(model: model)
-                } else {
-                    PathField(title: "Folder", path: $model.settings.destination.localPath)
-                }
-                TextField("Movies folder", text: $model.settings.destination.moviesFolder, prompt: Text("Top of the share"))
-                switch model.destination {
-                case nil: Text("Checking the library…").font(.caption).foregroundStyle(.secondary)
-                case .success(let url): Text("Films go to \(url.appending(path: model.settings.destination.moviesFolder).path)").font(.caption).foregroundStyle(.secondary)
-                case .failure(let error): Text(error.description).font(.caption).foregroundStyle(error.isProblem ? .orange : .secondary)
-                }
-            }
+            DestinationSection(model: model, tv: false)
+            DestinationSection(model: model, tv: true)
             Section("While working") {
                 Toggle("Keep the Mac awake until films are done", isOn: $model.settings.behaviour.keepAwake)
                 Text("The display can still turn off. Closing a laptop's lid still puts it to sleep.")
@@ -95,8 +79,43 @@ struct GeneralSettings: View {
     }
 }
 
+/// Where films, or TV series, go.
+struct DestinationSection: View {
+    @Bindable var model: AppModel
+    let tv: Bool
+
+    private var address: Binding<AppSettings.Destination> { tv ? $model.settings.tvDestination : $model.settings.destination }
+    private var status: Result<URL, DestinationError>? { tv ? model.tvDestination : model.destination }
+
+    var body: some View {
+        Section(tv ? "TV series" : "Films") {
+            Picker("Destination", selection: address.kind) {
+                Text("SMB share").tag(AppSettings.Destination.Kind.smb)
+                Text("Local folder").tag(AppSettings.Destination.Kind.local)
+            }
+            if address.wrappedValue.kind == .smb {
+                TextField("Share", text: address.smbURL, prompt: Text("smb://server/share"))
+                ConnectRow(model: model, tv: tv)
+            } else {
+                PathField(title: "Folder", path: address.localPath)
+            }
+            TextField(tv ? "Series folder" : "Movies folder", text: address.moviesFolder, prompt: Text("Top of the share"))
+            if tv, !address.wrappedValue.isSetUp {
+                Text("Only needed for TV discs. Use the folder your Plex TV library uses.").font(.caption).foregroundStyle(.secondary)
+            } else {
+                switch status {
+                case nil: Text("Checking the library…").font(.caption).foregroundStyle(.secondary)
+                case .success(let url): Text("\(tv ? "Series" : "Films") go to \(url.appending(path: address.wrappedValue.moviesFolder).path)").font(.caption).foregroundStyle(.secondary)
+                case .failure(let error): Text(error.description).font(.caption).foregroundStyle(error.isProblem ? .orange : .secondary)
+                }
+            }
+        }
+    }
+}
+
 struct ConnectRow: View {
     let model: AppModel
+    var tv = false
     @State private var result: String?
     @State private var busy = false
 
@@ -104,9 +123,9 @@ struct ConnectRow: View {
         HStack {
             Button("Connect") {
                 busy = true
-                Task { result = await model.connectDestination(); busy = false }
+                Task { result = await model.connectDestination(tv: tv); busy = false }
             }
-            .disabled(busy || model.settings.destination.smbURL.isEmpty)
+            .disabled(busy || (tv ? model.settings.tvDestination : model.settings.destination).smbURL.isEmpty)
             if busy { ProgressView().controlSize(.small) }
             if let result { Text(result).font(.caption).foregroundStyle(.secondary).lineLimit(3) }
             Spacer()
@@ -304,6 +323,8 @@ struct PlexSettings: View {
                             account.signOut()
                             model.settings.plex.librarySectionID = nil
                             model.settings.plex.libraryTitle = ""
+                            model.settings.plex.tvLibrarySectionID = nil
+                            model.settings.plex.tvLibraryTitle = ""
                         }
                     }
                 }
@@ -333,23 +354,11 @@ struct PlexSettings: View {
                         }
                         .disabled(URL(string: model.settings.plex.serverURL)?.host() == nil)
                     }
-                    Picker("Film library", selection: Binding(
-                        get: { model.settings.plex.librarySectionID ?? "" },
-                        set: { id in
-                            model.settings.plex.librarySectionID = id.isEmpty ? nil : id
-                            model.settings.plex.libraryTitle = account.sections.first { $0.id == id }?.title ?? ""
-                        })) {
-                        Text("None").tag("")
-                        if let id = model.settings.plex.librarySectionID, !account.sections.contains(where: { $0.id == id }) {
-                            Text(model.settings.plex.libraryTitle.isEmpty ? "Library \(id)" : model.settings.plex.libraryTitle).tag(id)
-                        }
-                        ForEach(account.sections) { section in
-                            Text(section.title + (section.locations.isEmpty ? "" : "  (" + section.locations.joined(separator: ", ") + ")")).tag(section.id)
-                        }
-                    }
+                    libraryPicker("Film library", id: $model.settings.plex.librarySectionID, title: $model.settings.plex.libraryTitle, sections: account.sections)
+                    libraryPicker("TV library", id: $model.settings.plex.tvLibrarySectionID, title: $model.settings.plex.tvLibraryTitle, sections: account.tvSections)
                     if account.busy { ProgressView().controlSize(.small) }
                     if let message = account.message { Text(message).font(.caption).foregroundStyle(.secondary) }
-                    Text("After copying, Plex scans just the film's folder when one of the library's folders is called \(model.settings.destination.libraryFolderName ?? "like your Movies folder"); otherwise the whole library.")
+                    Text("After copying, Plex scans just the film's or series' folder when one of the library's folders is called \(model.settings.destination.libraryFolderName ?? "like your Movies folder"); otherwise the whole library.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -374,7 +383,7 @@ struct PlexSettings: View {
                     Spacer()
                 }
                 if let webhookResult { Text(webhookResult).font(.caption).foregroundStyle(.secondary) }
-                Text("Sends JSON with event (film_done, film_failed), title, year, tmdb_id, path and dry_run. The URL is kept in the Keychain. Dry runs don't send it; Send Test always does.")
+                Text("Sends JSON with event (film_done, film_failed, episode_done, episode_failed), title, year, tmdb_id, path and dry_run; for episodes also season, episode and episode_title. The URL is kept in the Keychain. Dry runs don't send it; Send Test always does.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -388,6 +397,23 @@ struct PlexSettings: View {
             if case .signedIn = account.state {
                 await account.loadServers()
                 if let url = URL(string: model.settings.plex.serverURL), url.host() != nil { await account.loadSections(server: url) }
+            }
+        }
+    }
+
+    private func libraryPicker(_ label: String, id: Binding<String?>, title: Binding<String>, sections: [PlexClient.Section]) -> some View {
+        Picker(label, selection: Binding(
+            get: { id.wrappedValue ?? "" },
+            set: { new in
+                id.wrappedValue = new.isEmpty ? nil : new
+                title.wrappedValue = sections.first { $0.id == new }?.title ?? ""
+            })) {
+            Text("None").tag("")
+            if let id = id.wrappedValue, !sections.contains(where: { $0.id == id }) {
+                Text(title.wrappedValue.isEmpty ? "Library \(id)" : title.wrappedValue).tag(id)
+            }
+            ForEach(sections) { section in
+                Text(section.title + (section.locations.isEmpty ? "" : "  (" + section.locations.joined(separator: ", ") + ")")).tag(section.id)
             }
         }
     }

@@ -4,8 +4,8 @@ import Foundation
 /// What happens after a film is in the library (Plex scan, Home Assistant) or a job
 /// fails (Home Assistant). Returns notes for the job; failures here never fail a job.
 public protocol LibraryNotifying: Sendable {
-    func filmAdded(movie: TMDBMovie, videoPath: URL) async -> [String]
-    func jobFailed(movie: TMDBMovie?, label: String, reason: String) async -> [String]
+    func added(_ item: LibraryItem, videoPath: URL) async -> [String]
+    func jobFailed(_ item: LibraryItem?, label: String, reason: String) async -> [String]
 }
 
 public struct PlexTarget: Sendable, Equatable {
@@ -21,10 +21,11 @@ public struct PlexTarget: Sendable, Equatable {
         self.clientIdentifier = clientIdentifier
     }
 
-    /// From settings and Keychain; nil until the user has signed in and picked a library.
-    public static func from(_ settings: Settings.Plex, secrets: SecretStore) -> PlexTarget? {
+    /// From settings and Keychain; nil until the user has signed in and picked a library
+    /// (`tv`: the TV library).
+    public static func from(_ settings: Settings.Plex, tv: Bool = false, secrets: SecretStore) -> PlexTarget? {
         guard let url = URL(string: settings.serverURL), url.scheme != nil,
-              let section = settings.librarySectionID,
+              let section = tv ? settings.tvLibrarySectionID : settings.librarySectionID,
               let id = (try? secrets.get(.plexClientIdentifier)) ?? nil,
               let token = ((try? secrets.get(.plexServerToken)) ?? nil) ?? ((try? secrets.get(.plexToken)) ?? nil)
         else { return nil }
@@ -49,21 +50,31 @@ public struct LibraryUpdater: LibraryNotifying {
         self.transport = transport
     }
 
-    public func filmAdded(movie: TMDBMovie, videoPath: URL) async -> [String] {
+    public func added(_ item: LibraryItem, videoPath: URL) async -> [String] {
         var notes: [String] = []
-        if let plex { notes.append(await scan(plex, filmFolder: videoPath.deletingLastPathComponent().lastPathComponent)) }
-        else { notes.append("Plex: not set up, so no library scan. Sign in under Settings → Plex.") }
+        if let plex { notes.append(await scan(plex, filmFolder: item.scanFolder(videoPath: videoPath))) }
+        else { notes.append("Plex: not set up\(item.isEpisode ? " for TV series" : ""), so no library scan. See Settings → Plex.") }
         if let webhook {
-            notes += await send(webhook, .init(event: .filmDone, title: movie.title, year: movie.year, tmdbID: movie.id,
-                                               path: videoPath.path, dryRun: performer.isDryRun))
+            notes += await send(webhook, event(item, done: true, label: item.title, path: videoPath.path))
         }
         return notes
     }
 
-    public func jobFailed(movie: TMDBMovie?, label: String, reason: String) async -> [String] {
+    public func jobFailed(_ item: LibraryItem?, label: String, reason: String) async -> [String] {
         guard let webhook else { return [] }
-        return await send(webhook, .init(event: .filmFailed, title: movie?.title ?? label, year: movie?.year, tmdbID: movie?.id,
-                                         reason: reason, dryRun: performer.isDryRun))
+        return await send(webhook, event(item, done: false, label: label, reason: reason))
+    }
+
+    private func event(_ item: LibraryItem?, done: Bool, label: String, path: String? = nil, reason: String? = nil) -> HomeAssistantWebhook.Event {
+        var e = HomeAssistantWebhook.Event(event: done ? .filmDone : .filmFailed, title: item?.title ?? label, year: item?.year, tmdbID: item?.tmdbID,
+                                           path: path, reason: reason, dryRun: performer.isDryRun)
+        if case .episode(_, let episode)? = item {
+            e.event = done ? .episodeDone : .episodeFailed
+            e.season = episode.seasonNumber
+            e.episode = episode.episodeNumber
+            e.episodeTitle = episode.name
+        }
+        return e
     }
 
     /// Partial scan of the film's folder when the server-side path is certain, else the whole library.

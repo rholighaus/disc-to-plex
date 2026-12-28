@@ -39,6 +39,10 @@ public struct TMDBSeries: Sendable, Equatable, Codable, Identifiable {
 
     public var year: Int? { firstAirDate.flatMap { $0.count >= 4 ? Int($0.prefix(4)) : nil } }
     public var language: Language { Language(originalLanguage) }
+
+    public func posterURL(width: Int = 342) -> URL? {
+        posterPath.flatMap { URL(string: "https://image.tmdb.org/t/p/w\(width)\($0)") }
+    }
 }
 
 public struct TMDBEpisode: Sendable, Equatable, Codable, Identifiable {
@@ -89,6 +93,12 @@ public struct SeriesMatch: Sendable, Equatable {
     public var score: Double
     /// 0…1, how closely the name matches the query.
     public var similarity: Double
+
+    public init(series: TMDBSeries, score: Double, similarity: Double) {
+        self.series = series
+        self.score = score
+        self.similarity = similarity
+    }
 }
 
 /// Search → details for the top few (for their seasons) → rank.
@@ -99,6 +109,10 @@ public struct SeriesIdentifier: Sendable {
     public init(tmdb: TMDBSeriesSearching, detailsLimit: Int = 5) {
         self.tmdb = tmdb
         self.detailsLimit = detailsLimit
+    }
+
+    public func episodes(seriesID: Int, season: Int) async throws -> [TMDBEpisode] {
+        try await tmdb.episodes(seriesID: seriesID, season: season)
     }
 
     public func identify(_ query: SeriesQuery) async throws -> [SeriesMatch] {

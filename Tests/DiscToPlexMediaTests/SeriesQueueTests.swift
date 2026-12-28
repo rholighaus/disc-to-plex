@@ -1,0 +1,161 @@
+@testable import DiscToPlexCore
+import Foundation
+import Testing
+@testable import DiscToPlexMedia
+
+struct FakeSeriesLookup: SeriesLookup {
+    static let series = TMDBSeries(id: 55, name: "Show", firstAirDate: "1983-12-15", seasons: [.init(seasonNumber: 1)])
+    static let season = (1...6).map { TMDBEpisode(id: $0, name: "E\($0)", seasonNumber: 1, episodeNumber: $0) }
+    func identify(_ query: SeriesQuery) async throws -> [SeriesMatch] { [SeriesMatch(series: Self.series, score: 1, similarity: 1)] }
+    func episodes(seriesID: Int, season: Int) async throws -> [TMDBEpisode] { Self.season }
+}
+
+/// Finishes at once, into the episode's own path.
+struct InstantProcessor: FilmProcessing {
+    func run(_ job: FilmJob, config: PipelineConfig, onEvent: @escaping @Sendable (PipelineEvent) -> Void) async throws -> PipelineReport {
+        PipelineReport(dryRun: false, plan: MediaPlan(video: VideoPlan(sourceIndex: 0, action: .copy, deinterlace: .none, dynamicRange: .sdr, stripDolbyVision: false, displayAspectRatio: nil), audio: [], subtitles: [], notes: []),
+                       scanType: nil, videoPath: config.destinationRoot.appending(path: job.item.videoPath(config.settings)), subtitlePaths: [:],
+                       missingSubtitles: [:], actions: [], notes: [])
+    }
+    func deliver(_ prepared: PreparedFilm, to root: URL, onEvent: @escaping @Sendable (PipelineEvent) -> Void) async throws -> PipelineReport { throw CancellationError() }
+}
+
+/// Rips when told to; fails the titles in `broken`. Records order and overlap.
+final class SteppedReader: DiscReading, @unchecked Sendable {
+    private let lock = NSLock()
+    private var log: [Int] = []
+    var broken: Set<Int> = []
+    let gate = HTTPGate()
+    var ripped: [Int] { lock.withLock { log } }
+    let titles = [2500, 2500, 2501].enumerated().map { DiscTitle(index: $0.offset, durationSeconds: $0.element) }
+    func info(_ source: MakeMKVArguments.Source, onProgress: (@Sendable (RipProgress) -> Void)?) async throws -> DiscInfo {
+        DiscInfo(kind: .dvd, name: nil, volumeLabel: "SHOW_S1_D1", titles: titles)
+    }
+    func rip(_ source: MakeMKVArguments.Source, title: Int, into folder: URL, onProgress: (@Sendable (RipProgress) -> Void)?) async throws -> URL {
+        lock.withLock { log.append(title) }
+        await gate.wait()
+        try Task.checkCancellation()
+        if broken.contains(title) { throw RipError.noTitles(lastMessage: "scratched") }
+        return try await FakeReader(ripDelay: .milliseconds(1)).rip(source, title: title, into: folder, onProgress: nil)
+    }
+}
+
+/// Records ejects and never passes them on; everything else is real, inside the test folder.
+final class EjectRecorder: ActionPerformer, @unchecked Sendable {
+    private let lock = NSLock()
+    private var log: [String] = []
+    let others: LivePerformer
+    init(_ others: LivePerformer) { self.others = others }
+    var isDryRun: Bool { false }
+    var ejects: [String] { lock.withLock { log } }
+    func perform(_ action: Action, progress: (@Sendable (String) -> Void)?) async throws {
+        if case .eject(let device) = action { lock.withLock { log.append(device) }; return }
+        try await others.perform(action, progress: progress)
+    }
+}
+
+@Suite("Several episodes from one disc", .serialized) @MainActor
+struct SeriesQueueTests {
+    let disc = DetectedDisc(bsdName: "disktest9", volumeLabel: "SHOW_S1_D1", kind: .dvd, source: .device("/dev/rdisktest9"))
+    let reader = SteppedReader(), library = RecordingLibrary()
+    let root: URL, performer: EjectRecorder, queue: JobQueue
+
+    init() throws {
+        let root = try makeTempDir("series")
+        self.root = root
+        var settings = testSettings()
+        settings.behaviour.ejectWhenDone = true         // `EjectRecorder` never passes it on
+        let config = PipelineConfig(settings: settings, destinationRoot: root.appending(path: "films"), workingFolder: root.appending(path: "work"))
+        let performer = EjectRecorder(LivePerformer(removableRoots: [config.workingFolder]))
+        self.performer = performer
+        let reader = reader, library = library
+        queue = JobQueue {
+            var s = JobServices(reader: reader, processor: InstantProcessor(), lookup: nil, performer: performer, config: config)
+            s.seriesLookup = FakeSeriesLookup()
+            s.tvDestination = FixedDestination(root.appending(path: "tv"))
+            s.tvLibrary = library
+            return s
+        }
+    }
+
+    func confirmed() async throws -> [Job] {
+        let job = queue.add(disc)
+        try await waitUntil { job.state == .needsConfirmation }
+        #expect(job.looksLikeSeries && job.seriesMatches.first?.series.id == 55)
+        queue.startConfirming(job)
+        let jobs = queue.confirm(job, series: FakeSeriesLookup.series, picks: EpisodePlan(titles: reader.titles).picks(in: FakeSeriesLookup.season))
+        #expect(jobs.count == 3 && queue.jobs.count == 3 && queue.confirming == nil)
+        return jobs
+    }
+
+    @Test func oneAfterAnotherThenEject() async throws {
+        let jobs = try await confirmed()
+        try await waitUntil { reader.ripped == [0] }
+        #expect(jobs.map(\.state) == [.ripping, .waitingToRip, .waitingToRip] && performer.ejects.isEmpty)
+        reader.gate.open()
+        try await waitUntil { jobs.allSatisfy { $0.state == .done } && !queue.isBusy }
+        #expect(reader.ripped == [0, 1, 2] && performer.ejects == ["disktest9"])
+        #expect(library.added == [55, 55, 55])
+        #expect(jobs[1].report?.videoPath.path.hasSuffix("/tv/TV Shows/Show (1983) {tmdb-55}/Season 01/Show (1983) - s01e02 - E2.mkv") == true)
+    }
+
+    @Test func oneBadEpisodeDoesNotStopTheRest() async throws {
+        reader.broken = [1]
+        let jobs = try await confirmed()
+        reader.gate.open()
+        try await waitUntil { jobs.allSatisfy(\.state.isFinished) && !queue.isBusy }
+        guard case .failed = jobs[1].state else { Issue.record("expected a failure, got \(jobs[1].state)"); return }
+        #expect(jobs[0].state == .done && jobs[2].state == .done && performer.ejects.count == 1)
+    }
+
+    @Test func episodesAlreadyThereAreSkipped() async throws {
+        let there = root.appending(path: "tv/TV Shows/Show (1983) {tmdb-55}/Season 01/Show (1983) - s01e01 - E1.mkv")
+        try FileManager.default.createDirectory(at: there.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([1]).write(to: there)
+        reader.gate.open()
+        let jobs = try await confirmed()
+        try await waitUntil { jobs.allSatisfy(\.state.isFinished) && !queue.isBusy }
+        #expect(jobs[0].state == .skipped("Already in the library") && reader.ripped == [1, 2])
+        #expect(library.failed.isEmpty && performer.ejects.count == 1)
+    }
+
+    /// The drive drops off in the second rip; the same disc comes back.
+    @Test func ripAgainTakesOnlyWhatIsMissing() async throws {
+        let jobs = try await confirmed()
+        try await waitUntil { reader.ripped == [0] }
+        var told: [Job] = []
+        queue.onChange = { told.append($0) }
+        queue.discRemoved(bsdName: "disktest9")
+        #expect(jobs.allSatisfy(\.canResume) && told.count == 1 && queue.holdsUpdates)
+        reader.gate.open()
+        try await waitUntil { !queue.isBusy }
+        #expect(performer.ejects.isEmpty)
+        queue.onChange = nil
+
+        let back = queue.add(disc)
+        try await waitUntil { back.state == .needsConfirmation }
+        #expect(back.earlierName == "3 episodes of Show")
+        queue.ripAgain(back)
+        #expect(queue.jobs.count == 3 && queue.jobs.allSatisfy { $0.item?.isEpisode == true })
+        try await waitUntil { queue.jobs.allSatisfy { $0.state == .done } && !queue.isBusy }
+        #expect(performer.ejects.count == 1)
+    }
+
+    @Test func cancelAllStopsEverythingAndLeavesTheDisc() async throws {
+        let jobs = try await confirmed()
+        try await waitUntil { reader.ripped == [0] }
+        queue.cancelDisc(jobs[1])
+        reader.gate.open()
+        try await waitUntil { !queue.isBusy }
+        #expect(jobs.allSatisfy { $0.state == .cancelled } && reader.ripped == [0] && performer.ejects.isEmpty)
+    }
+
+    @Test func withoutATVAddressNothingStarts() async throws {
+        let q = JobQueue { [queue] in _ = queue; return JobServices(reader: SteppedReader(), processor: InstantProcessor(), lookup: nil, performer: DryRunPerformer(),
+            config: PipelineConfig(settings: testSettings(), destinationRoot: root, workingFolder: root)) }
+        let job = q.add(disc)
+        try await waitUntil { job.state == .needsConfirmation }
+        #expect(q.confirm(job, series: FakeSeriesLookup.series, picks: [EpisodePick(title: reader.titles[0], episode: FakeSeriesLookup.season[0])]).isEmpty)
+        #expect(job.state == .needsConfirmation)
+    }
+}

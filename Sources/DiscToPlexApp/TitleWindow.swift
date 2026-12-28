@@ -15,7 +15,7 @@ struct TitleWindow: View {
                 case .needsTitlePick(let titles):
                     TitlePicker(job: job, titles: titles) { model.queue.pickTitle(job, $0) }.id(job.id)
                 default:
-                    MovieConfirmation(model: model, job: job).id(job.id)   // nothing typed or picked carries over
+                    DiscConfirmation(model: model, job: job).id(job.id)   // nothing typed or picked carries over
                 }
             } else {
                 ContentUnavailableView("Nothing to confirm", systemImage: "checkmark.circle",

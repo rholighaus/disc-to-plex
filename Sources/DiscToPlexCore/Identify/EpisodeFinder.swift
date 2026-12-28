@@ -122,9 +122,10 @@ public enum EpisodeFinder {
         titles.map { centre in
             titles.filter { Double(abs($0.durationSeconds - centre.durationSeconds)) <= Double(centre.durationSeconds) * spread }
         }
-        // Two similar titles beat one long one: that may be a documentary.
-        .max { (min($0.count, 2), total($0)) < (min($1.count, 2), total($1)) } ?? []
+        // Similar titles count double, so a documentary doesn't beat two episodes; a long
+        // episode still beats two short extras.
+        .max { weight($0) < weight($1) } ?? []
     }
 
-    private static func total(_ t: [DiscTitle]) -> Int { t.reduce(0) { $0 + $1.durationSeconds } }
+    private static func weight(_ t: [DiscTitle]) -> Int { t.reduce(0) { $0 + $1.durationSeconds } * (t.count > 1 ? 2 : 1) }
 }

@@ -25,6 +25,15 @@ public struct SeriesQuery: Sendable, Equatable {
         guard let r = title.range(of: #"\s+\d{1,2}$"#, options: .regularExpression), r.lowerBound > title.startIndex else { return nil }
         return String(title[..<r.lowerBound])
     }
+
+    /// The disc's number: as labelled, or a lone number at the end that isn't part of the
+    /// chosen series' name.
+    public func discNumber(series: String) -> Int? {
+        if let disc { return disc }
+        guard titleWithoutTrailingNumber != nil, let last = title.split(separator: " ").last,
+              series.split(separator: " ").last != last else { return nil }
+        return Int(last)
+    }
 }
 
 public enum SeriesLabel {

@@ -46,9 +46,23 @@ struct MenuView: View {
 
     private var jobRows: some View {
         VStack(spacing: 8) {
-            ForEach(model.queue.jobs) { job in
+            ForEach(Array(model.queue.jobs.enumerated()), id: \.element.id) { index, job in
+                if job.item?.isEpisode == true, index == 0 || !model.queue.jobs[index - 1].sharesDisc(with: job) { discHeader(job) }
                 JobRow(job: job, confirm: { showTitleWindow(job) }, cancel: { model.queue.cancel(job) },
                        retry: { model.queue.retryDelivery(job) }, ripAgain: { model.queue.ripAgain(job) })
+            }
+        }
+    }
+
+    /// Above the episodes of one disc.
+    private func discHeader(_ job: Job) -> some View {
+        let episodes = model.queue.jobs.filter { $0.sharesDisc(with: job) }
+        return HStack {
+            Text("\(job.item?.title ?? "") · \(episodes.filter(\.state.isFinished).count) of \(episodes.count) finished")
+                .font(.caption.bold()).foregroundStyle(.secondary)
+            Spacer()
+            if episodes.filter({ !$0.state.isFinished }).count > 1 {
+                Button("Cancel All") { model.queue.cancelDisc(job) }.controlSize(.small)
             }
         }
     }
@@ -136,7 +150,7 @@ struct JobRow: View {
                 Spacer()
                 if job.state == .needsConfirmation, job.earlierAttempt != nil {
                     Button("Rip Again", action: ripAgain).controlSize(.small)
-                    Button("Other Film…", action: confirm).controlSize(.small)
+                    Button("Other…", action: confirm).controlSize(.small)
                 } else if job.state.needsUser {
                     Button("Confirm…", action: confirm).controlSize(.small)
                 } else if case .waitingForLibrary = job.state {
@@ -167,13 +181,14 @@ struct JobRow: View {
         switch job.state {
         case .reading, .ripping, .processing: return job.step
         case .needsConfirmation:
-            if let earlier = job.earlierAttempt { return "Same disc as before: rip \(earlier.displayName) again?" }
+            if let earlier = job.earlierName { return "Same disc as before: rip \(earlier) again?" }
             return "Waiting for you to confirm the title"
         case .needsTitlePick: return "Several titles fit: pick one"
-        case .waitingToRip: return job.waitingForSpace ?? "Waiting for the other disc to finish ripping"
+        case .waitingToRip: return job.waitingForSpace ?? (job.item?.isEpisode == true ? "Waiting to be ripped" : "Waiting for the other disc to finish ripping")
         case .waitingToProcess: return "Ripped; waiting to encode"
         case .waitingForLibrary(let reason): return reason
         case .done: return job.notes.last ?? (job.isDryRun ? "Dry run finished" : "Done")
+        case .skipped(let reason): return reason
         case .failed(let reason): return reason
         case .cancelled: return "Cancelled"
         }
@@ -183,7 +198,7 @@ struct JobRow: View {
         switch job.state {
         case .done: return "checkmark.circle.fill"
         case .failed: return "xmark.octagon.fill"
-        case .cancelled: return "minus.circle"
+        case .cancelled, .skipped: return "minus.circle"
         case .needsConfirmation, .needsTitlePick: return "questionmark.circle.fill"
         case .waitingForLibrary: return "externaldrive.badge.exclamationmark"
         default: return job.disc.kind == .dvd ? "opticaldisc" : "opticaldisc.fill"

@@ -195,6 +195,10 @@ Decisions:
 - **A bare "S1" on a label doesn't make a disc a TV disc:** on film discs it means side 1. "SEASON 1", "SERIES 1" and "S1D2" do.
 - **Episodes are found by `EpisodeFinder`** from two real discs (below): "play all" first (its clips or its length are the others'), then the titles of similar length that fill most of the disc. Longer ones are marked for the user to check. The user confirms the list.
 
+- **Each episode is its own job** (`LibraryItem.episode`), created when the user confirms the disc; jobs from one disc share a `DiscRun`. They rip one after another, one failure doesn't stop the rest, and the disc comes out after the last. An episode already in the library is skipped, not failed. When the drive drops off, "Rip Again" takes the missing episodes only.
+- **Film or series:** the window starts with what the disc looks like (`EpisodeFinder.looksLikeSeries`); the user can switch. The first episode on disc 2 and later is a guess from this disc's number of episodes.
+- **Home Assistant** gets `episode_done` / `episode_failed` with `season`, `episode` and `episode_title`; `title`, `year` and `tmdb_id` are the series'.
+
 Real discs scanned (`makemkvcon info`, fixtures in the Core tests; the drive's serial number is removed):
 
 - **DVD, "Automan_1"** (MakeMKV 2.1.0, read in 42 s with `--minlength=0`): a 3:39:59 title whose length is exactly the sum of the four others (1:12:40, 49:35, 48:47, 48:57), plus three fragments of up to 11 s. So "play all" shows by its sum, and a first episode can be half as long again as the rest: similar length alone would lose it. The label's number is the disc's, with no word saying so.

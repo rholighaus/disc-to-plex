@@ -17,15 +17,24 @@ final class AppModel {
                 destination = nil       // the last answer was about the old address
                 checkDestination()
             }
+            var oldTV = oldValue.tvDestination
+            oldTV.moviesFolder = settings.tvDestination.moviesFolder
+            if settings.tvDestination != oldTV {
+                tvDestination = nil
+                checkDestination()
+            }
         }
     }
     private(set) var tools = ToolStatus()
     private(set) var lastError: String?
     /// The library's state as last checked, in the background; nil until the first answer.
     private(set) var destination: Result<URL, DestinationError>?
+    /// The same for TV series; stays nil while they have no address.
+    private(set) var tvDestination: Result<URL, DestinationError>?
     /// nil until checked.
     private(set) var hasTMDBKey: Bool?
     @ObservationIgnored private lazy var destinationCheck = LatestCheck<Result<URL, DestinationError>> { [weak self] in self?.destination = $0 }
+    @ObservationIgnored private lazy var tvDestinationCheck = LatestCheck<Result<URL, DestinationError>?> { [weak self] in self?.tvDestination = $0 }
     @ObservationIgnored private lazy var keyCheck = LatestCheck<Bool> { [weak self] in self?.hasTMDBKey = $0 }
     /// false in snapshot mode: no windows, notifications or disc watching.
     @ObservationIgnored private let live: Bool
@@ -74,14 +83,7 @@ final class AppModel {
         notifier = Notifier()
         watcher = DiscWatcher()
         watcher?.onInsert = { [weak self] disc in self?.queue.add(disc) }
-        watcher?.onRemove = { [weak self] bsd in
-            guard let self, let job = self.queue.job(forBSDName: bsd), !job.state.isFinished else { return }
-            switch job.state {
-            case .ripping: self.queue.driveLost(job)
-            case .reading, .needsConfirmation, .needsTitlePick, .waitingToRip: self.queue.cancel(job)
-            default: break   // already ripped: processing goes on
-            }
-        }
+        watcher?.onRemove = { [weak self] bsd in self?.queue.discRemoved(bsdName: bsd) }
         watcher?.start()
         notifier?.requestPermission()
         updateSleepBlocker()
@@ -117,6 +119,8 @@ final class AppModel {
     func checkDestination() {
         let destination = Destination(settings.destination)
         destinationCheck.request { await destination.checkStatus() }
+        let tv = settings.tvDestination.isSetUp ? Destination(settings.tvDestination) : nil
+        tvDestinationCheck.request { await tv?.checkStatus() }
     }
 
     func checkKeys() {
@@ -127,6 +131,7 @@ final class AppModel {
     var problems: [String] {
         var p = tools.problems
         if case .failure(let e)? = destination, e.isProblem { p.append(e.description) }
+        if case .failure(let e)? = tvDestination, e.isProblem { p.append("TV series: \(e.description)") }
         if hasTMDBKey == false { p.append("No TMDB key: titles can't be looked up. Add one in Settings → Accounts.") }
         return p
     }
@@ -179,11 +184,12 @@ final class AppModel {
     }
 
     /// Settings → "Connect": mounts the share now (macOS may ask for the password).
-    func connectDestination() async -> String {
+    func connectDestination(tv: Bool = false) async -> String {
         defer { checkDestination() }
+        let address = tv ? settings.tvDestination : settings.destination
         do {
-            let root = try await Destination(settings.destination).root(allowUI: true)
-            return "Connected: films go to \(root.appending(path: settings.destination.moviesFolder).path)"
+            let root = try await Destination(address).root(allowUI: true)
+            return "Connected: \(tv ? "series" : "films") go to \(root.appending(path: address.moviesFolder).path)"
         } catch {
             return "\(error)"
         }
@@ -217,19 +223,25 @@ final class AppModel {
         let performer: ActionPerformer = s.behaviour.dryRun
             ? DryRunPerformer(log: log)
             : LivePerformer(removableRoots: [working], log: log)
-        let basic = JobServices(reader: DiscRipper(performer: performer), processor: FilmPipeline(performer: performer, log: log),
+        var basic = JobServices(reader: DiscRipper(performer: performer), processor: FilmPipeline(performer: performer, log: log),
                                 lookup: nil, performer: performer, config: config, destination: Destination(s.destination))
+        if s.tvDestination.isSetUp { basic.tvDestination = Destination(s.tvDestination) }
         var services = basic
-        services.complete = {
+        services.complete = { [basic] in
             await BackgroundWork.withKeychain {
                 func secret(_ key: SecretKey) -> String? { (try? secrets.get(key)) ?? nil }
                 var full = basic
-                full.lookup = secret(.tmdbCredential).map { TitleIdentifier(tmdb: TMDBClient(credential: $0)) }
+                if let tmdb = secret(.tmdbCredential).map({ TMDBClient(credential: $0) }) {
+                    full.lookup = TitleIdentifier(tmdb: tmdb)
+                    full.seriesLookup = SeriesIdentifier(tmdb: tmdb)
+                }
                 full.processor = FilmPipeline(performer: performer, log: log, downloader: OpenSubtitlesService.fromSecrets(secrets))
                 let webhook = s.behaviour.notifyHomeAssistant
                     ? secret(.homeAssistantWebhookURL).flatMap { try? HomeAssistantWebhook.validate($0) } : nil
                 full.library = LibraryUpdater(performer: performer, plex: PlexTarget.from(s.plex, secrets: secrets), webhook: webhook,
                                               libraryFolderName: s.destination.libraryFolderName)
+                full.tvLibrary = LibraryUpdater(performer: performer, plex: PlexTarget.from(s.plex, tv: true, secrets: secrets), webhook: webhook,
+                                                libraryFolderName: s.tvDestination.libraryFolderName)
                 return full
             }
         }
@@ -244,10 +256,18 @@ final class AppModel {
         switch job.state {
         case .needsConfirmation where job.earlierAttempt != nil:
             // The menu row offers "Rip Again"; no title window for a disc already confirmed.
-            notifier?.post(title: "Same disc as before", body: "Rip \(job.earlierAttempt?.displayName ?? "it") again from the menu.")
+            notifier?.post(title: "Same disc as before", body: "Rip \(job.earlierName ?? "it") again from the menu.")
         case .needsConfirmation, .needsTitlePick:
             if live { TitleWindowPresenter.shared.show(self, job: job) }
             notifier?.post(title: "Confirm the title", body: job.disc.volumeLabel ?? "Disc inserted")
+        case .done where job.item?.isEpisode == true, .skipped:
+            // One message per disc, when its last episode is through.
+            let disc = queue.jobs.filter { $0 === job || $0.sharesDisc(with: job) }
+            guard disc.allSatisfy(\.state.isFinished) else { return }
+            let done = disc.filter { $0.state == .done }.count
+            guard done > 0 else { return }
+            notifier?.post(title: job.isDryRun ? "Dry run finished" : "Ready in Plex",
+                           body: done == 1 ? disc.first { $0.state == .done }!.displayName : "\(done) episodes of \(job.item?.title ?? "the series")")
         case .done:
             notifier?.post(title: job.isDryRun ? "Dry run finished" : "Ready in Plex", body: job.displayName)
         case .failed(let reason):

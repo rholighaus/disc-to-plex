@@ -38,6 +38,7 @@ enum Snapshot {
         try render(MenuView(model: model), to: folder.appending(path: "menu.png"))
         try await renderRecovery(temp: temp, secrets: secrets, to: folder.appending(path: "menu-recovery.png"))
         try render(TitleWindow(model: model), to: folder.appending(path: "title.png"))
+        try await renderSeries(temp: temp, secrets: secrets, to: folder)
         try render(TitlePicker(job: waiting, titles: SampleReader.titles, pick: { _ in }), to: folder.appending(path: "title-picker.png"))
         try render(GeneralSettings(model: model).frame(width: 560), to: folder.appending(path: "settings-general.png"))
         try render(EncodingSettings(settings: .constant(AppSettings().encoding)).frame(width: 560), to: folder.appending(path: "settings-encoding.png"))
@@ -46,6 +47,25 @@ enum Snapshot {
         try render(UpdateSettings(updater: model.updater).frame(width: 560), to: folder.appending(path: "settings-updates.png"))
         try render(PlexSettings(model: model).frame(width: 560), to: folder.appending(path: "settings-plex.png"))
         try? FileManager.default.removeItem(at: temp)
+    }
+
+    /// The confirm window for a TV disc, and the menu while its episodes rip.
+    static func renderSeries(temp: URL, secrets: SecretStore, to folder: URL) async throws {
+        let config = PipelineConfig(settings: AppSettings(), destinationRoot: temp.appending(path: "tv"), workingFolder: temp.appending(path: "work"))
+        let model = AppModel(store: SettingsStore(folder: temp.appending(path: "series")), secrets: secrets, services: {
+            var s = JobServices(reader: SampleSeriesReader(), processor: SampleProcessor(), lookup: SampleLookup(), performer: DryRunPerformer(), config: config)
+            s.seriesLookup = SampleSeriesLookup()
+            s.tvDestination = FixedDestination(config.destinationRoot)
+            return s
+        }, live: false)
+        let job = model.queue.add(DetectedDisc(bsdName: "disk4", volumeLabel: "SAMPLE_SERIES_S1_D1", kind: .dvd, source: .device("/dev/rdisk4")))
+        try await until { job.state == .needsConfirmation }
+        model.queue.startConfirming(job)
+        try await renderAfterLoading(TitleWindow(model: model), to: folder.appending(path: "series.png"))
+        let picks = EpisodePlan(titles: SampleSeriesReader.titles).picks(in: SampleSeriesLookup.episodes)
+        let jobs = model.queue.confirm(job, series: job.seriesMatches[0].series, picks: picks)
+        try await until { jobs.first?.state == .ripping && (jobs.first?.progress ?? 0) > 0 }
+        try render(MenuView(model: model), to: folder.appending(path: "menu-series.png"))
     }
 
     /// The menu after a drive dropout (Rip Again) and an unreachable share (Retry Copy).
@@ -77,6 +97,30 @@ enum Snapshot {
     static func until(_ condition: () -> Bool) async throws {
         for _ in 0..<500 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
         guard condition() else { throw CocoaError(.featureUnsupported) }
+    }
+
+    /// For views that load their content with `.task`: on screen for a moment first.
+    static func renderAfterLoading<V: View>(_ view: V, to url: URL) async throws {
+        let host = NSHostingView(rootView: view)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        try draw(host, window: window, to: nil)
+        try await Task.sleep(for: .milliseconds(600))
+        try draw(host, window: window, to: url)
+    }
+
+    static func draw<V: View>(_ host: NSHostingView<V>, window: NSWindow, to url: URL?) throws {
+        host.appearance = NSAppearance(named: .aqua)
+        window.appearance = NSAppearance(named: .aqua)
+        window.setContentSize(host.fittingSize)
+        host.layoutSubtreeIfNeeded()
+        host.display()
+        guard let url else { window.orderBack(nil); return }
+        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { throw CocoaError(.fileWriteUnknown) }
+        host.cacheDisplay(in: host.bounds, to: rep)
+        window.orderOut(nil)
+        try rep.representation(using: .png, properties: [:])!.write(to: url)
     }
 
     /// Hosts the view in an offscreen window so AppKit-backed controls draw for real.
@@ -115,6 +159,28 @@ struct SampleReader: DiscReading {
         try await Task.sleep(for: .seconds(3600))
         return folder.appending(path: "title_t00.mkv")
     }
+}
+
+struct SampleSeriesReader: DiscReading {
+    static let titles = [(0, 13_199), (1, 4_360), (2, 2_975), (3, 2_927), (4, 2_937), (5, 310)].map { DiscTitle(index: $0.0, durationSeconds: $0.1, sizeBytes: 1_700_000_000) }
+    func info(_ source: MakeMKVArguments.Source, onProgress: (@Sendable (RipProgress) -> Void)?) async throws -> DiscInfo {
+        DiscInfo(kind: .dvd, name: nil, volumeLabel: nil, titles: Self.titles)
+    }
+    func rip(_ source: MakeMKVArguments.Source, title: Int, into folder: URL, onProgress: (@Sendable (RipProgress) -> Void)?) async throws -> URL {
+        try await SampleReader().rip(source, title: title, into: folder, onProgress: onProgress)
+    }
+}
+
+struct SampleSeriesLookup: SeriesLookup {
+    static let episodes = ["Pilot", "The Long Way Round", "Night Shift", "Old Friends", "Out of Office", "Last Orders"].enumerated().map {
+        TMDBEpisode(id: $0.offset, name: $0.element, seasonNumber: 1, episodeNumber: $0.offset + 1, runtime: $0.offset == 0 ? 72 : 48)
+    }
+    func identify(_ query: SeriesQuery) async throws -> [SeriesMatch] {
+        [TMDBSeries(id: 201, name: "Sample Series", firstAirDate: "1983-12-15", seasons: [.init(seasonNumber: 0), .init(seasonNumber: 1)]),
+         TMDBSeries(id: 202, name: "Sample Series: The Return", firstAirDate: "2004-01-10", seasons: [.init(seasonNumber: 1), .init(seasonNumber: 2)])]
+            .map { SeriesMatch(series: $0, score: 1, similarity: 1) }
+    }
+    func episodes(seriesID: Int, season: Int) async throws -> [TMDBEpisode] { Self.episodes }
 }
 
 struct SampleProcessor: FilmProcessing {
@@ -176,8 +242,8 @@ struct UnreachableLibrary: FilmProcessing {
         let media = try FFProbeParser.parse(Data(probe.utf8))
         let plan = try MediaPlanner.plan(media, context: PlanningContext(discKind: .dvd, originalLanguage: .english),
                                          preferences: PlanningPreferences())
-        let folder = config.workingFolder.appending(path: "job-\(job.movie.id)")
-        let prepared = PreparedFilm(movie: job.movie, jobFolder: folder, encoded: folder.appending(path: "film.mkv"), subtitles: [:],
+        let folder = config.workingFolder.appending(path: "job-\(job.item.id)")
+        let prepared = PreparedFilm(item: job.item, jobFolder: folder, encoded: folder.appending(path: "film.mkv"), subtitles: [:],
                                     missingSubtitles: [:], plan: plan, scanType: nil, notes: [], settings: config.settings)
         throw PipelineError.libraryUnavailable(prepared, reason: "The share disconnected before the copy (/Volumes/Films is gone). The encoded film is kept.")
     }

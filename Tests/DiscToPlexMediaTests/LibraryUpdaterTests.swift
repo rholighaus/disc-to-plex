@@ -45,7 +45,7 @@ struct LibraryUpdaterTests {
         let http = FakeHTTP()
         let performer = DryRunPerformer()
         let updater = LibraryUpdater(performer: performer, plex: plex, webhook: webhook, libraryFolderName: "Movies", transport: http.transport)
-        let notes = await updater.filmAdded(movie: movie, videoPath: video)
+        let notes = await updater.added(.film(movie), videoPath: video)
         #expect(notes == ["Plex: would scan folder /data/Movies/Film (2020) {tmdb-7}.", "Home Assistant: would send film_done."])
         // Only the read-only library listing went out; the scan and webhook were only recorded.
         #expect(http.requests.map { $0.url!.path } == ["/library/sections"])
@@ -62,7 +62,7 @@ struct LibraryUpdaterTests {
         http.sectionsJSON = #"{"MediaContainer":{"Directory":[{"key":"1","type":"movie","title":"Films","Location":[{"path":"/data/media"}]}]}}"#
         let performer = LivePerformer(removableRoots: [], transport: http.transport)
         let notes = await LibraryUpdater(performer: performer, plex: plex, webhook: nil, libraryFolderName: "Movies", transport: http.transport)
-            .filmAdded(movie: movie, videoPath: video)
+            .added(.film(movie), videoPath: video)
         #expect(notes == ["Plex: scanning the whole library."])
         let scan = try #require(http.requests.last)
         #expect(scan.url?.absoluteString == "http://plex.test:32400/library/sections/1/refresh")
@@ -74,11 +74,11 @@ struct LibraryUpdaterTests {
         http.status = 500
         let performer = LivePerformer(removableRoots: [], transport: http.transport)
         let updater = LibraryUpdater(performer: performer, plex: plex, webhook: webhook, libraryFolderName: "Movies", transport: http.transport)
-        let notes = await updater.filmAdded(movie: movie, videoPath: video)
+        let notes = await updater.added(.film(movie), videoPath: video)
         #expect(notes.count == 2)
         #expect(notes[0].hasPrefix("Plex scan failed: httpStatus(500)"))
         #expect(notes[1].hasPrefix("Home Assistant webhook failed"))
-        let failed = await updater.jobFailed(movie: nil, label: "SAMPLE_DISC", reason: "Rip failed")
+        let failed = await updater.jobFailed(nil, label: "SAMPLE_DISC", reason: "Rip failed")
         #expect(failed.count == 1)
         let body = try #require(http.requests.last?.httpBody)
         #expect(String(decoding: body, as: UTF8.self) == #"{"dry_run":false,"event":"film_failed","reason":"Rip failed","title":"SAMPLE_DISC"}"#)
@@ -86,10 +86,10 @@ struct LibraryUpdaterTests {
 
     @Test func withoutPlexOrWebhook() async {
         let notes = await LibraryUpdater(performer: DryRunPerformer(), plex: nil, webhook: nil, libraryFolderName: "Movies")
-            .filmAdded(movie: movie, videoPath: video)
+            .added(.film(movie), videoPath: video)
         #expect(notes.count == 1 && notes[0].hasPrefix("Plex: not set up"))
         #expect(await LibraryUpdater(performer: DryRunPerformer(), plex: nil, webhook: nil, libraryFolderName: "Movies")
-            .jobFailed(movie: nil, label: "x", reason: "y").isEmpty)
+            .jobFailed(nil, label: "x", reason: "y").isEmpty)
     }
 
     @Test func targetNeedsSignInAndLibrary() throws {
@@ -103,6 +103,23 @@ struct LibraryUpdaterTests {
         #expect(PlexTarget.from(s, secrets: secrets)?.token == "USER")
         try secrets.set("SERVER", for: .plexServerToken)
         #expect(PlexTarget.from(s, secrets: secrets)?.token == "SERVER")
+    }
+}
+
+@Suite("LibraryUpdater, episodes")
+struct EpisodeUpdaterTests {
+    @Test func scansTheSeriesFolderAndTellsHomeAssistant() async throws {
+        let http = FakeHTTP(), performer = DryRunPerformer()
+        http.sectionsJSON = #"{"MediaContainer":{"Directory":[{"key":"2","type":"show","title":"TV","Location":[{"path":"/data/TV"}]}]}}"#
+        let updater = LibraryUpdater(performer: performer, plex: PlexTarget(serverURL: URL(string: "http://plex.test:32400")!, token: "T", sectionID: "2", clientIdentifier: "C"),
+                                     webhook: URL(string: "http://ha.test/api/webhook/x")!, libraryFolderName: "TV", transport: http.transport)
+        let item = LibraryItem.episode(FakeSeriesLookup.series, FakeSeriesLookup.season[1])
+        let video = URL(filePath: "/Volumes/TV").appending(path: item.videoPath(Settings()))
+        let notes = await updater.added(item, videoPath: video)
+        #expect(notes == ["Plex: would scan folder /data/TV/Show (1983) {tmdb-55}.", "Home Assistant: would send episode_done."])
+        guard case .http(let hook) = performer.log.actions[1] else { Issue.record("no webhook"); return }
+        let json = try #require(try JSONSerialization.jsonObject(with: hook.body!) as? [String: Any])
+        #expect(json["season"] as? Int == 1 && json["episode"] as? Int == 2 && json["episode_title"] as? String == "E2" && json["title"] as? String == "Show")
     }
 }
 

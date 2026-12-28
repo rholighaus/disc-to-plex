@@ -35,6 +35,14 @@ public struct Settings: Codable, Sendable, Equatable {
             return d
         }
 
+        /// Whether there is an address at all (it may still be unreachable).
+        public var isSetUp: Bool {
+            switch kind {
+            case .smb: return SMBShare(smbURL) != nil
+            case .local: return !localPath.trimmingCharacters(in: .whitespaces).isEmpty
+            }
+        }
+
         /// The name of the folder that holds the film folders: the Movies folder, or
         /// when that is empty, the last folder of the share or local path. Used to find
         /// the same folder among the Plex library's folders.

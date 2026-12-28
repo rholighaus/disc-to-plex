@@ -19,6 +19,12 @@ public protocol TitleLookup: Sendable {
     func identify(query: TitleQuery, discRuntimeSeconds: Int?) async throws -> [TitleMatch]
 }
 
+public protocol SeriesLookup: Sendable {
+    func identify(_ query: SeriesQuery) async throws -> [SeriesMatch]
+    func episodes(seriesID: Int, season: Int) async throws -> [TMDBEpisode]
+}
+
+extension SeriesIdentifier: SeriesLookup {}
 extension DiscRipper: DiscReading {}
 extension FilmPipeline: FilmProcessing {}
 extension TitleIdentifier: TitleLookup {}
@@ -34,6 +40,10 @@ public struct JobServices: Sendable {
     public var destination: DestinationResolving
     /// Plex scan and Home Assistant; nil to skip both.
     public var library: LibraryNotifying?
+    public var seriesLookup: SeriesLookup?
+    /// Where episodes go; nil until TV series have an address in Settings.
+    public var tvDestination: DestinationResolving?
+    public var tvLibrary: LibraryNotifying?
     /// Adds what needs the Keychain (TMDB, OpenSubtitles, Plex). Run once, off the main
     /// thread, before the disc is read; nil when there is nothing to add.
     public var complete: (@Sendable () async -> JobServices)?
@@ -72,12 +82,14 @@ public enum JobState: Sendable, Equatable {
     /// Encoded, but the library couldn't be reached; the files wait for "Retry copy".
     case waitingForLibrary(String)
     case done
+    /// Nothing to do: the episode is already in the library.
+    case skipped(String)
     case failed(String)
     case cancelled
 
     public var isFinished: Bool {
         switch self {
-        case .done, .failed, .cancelled: return true
+        case .done, .skipped, .failed, .cancelled: return true
         default: return false
         }
     }
@@ -90,6 +102,13 @@ public enum JobState: Sendable, Equatable {
     }
 }
 
+/// One disc's time in the drive, shared by the episodes ripped from it.
+@MainActor
+final class DiscRun {
+    var anyRipped = false
+    var ejected = false
+}
+
 @MainActor @Observable
 public final class Job: Identifiable {
     public let id = UUID()
@@ -99,7 +118,15 @@ public final class Job: Identifiable {
     public internal(set) var discInfo: DiscInfo?
     /// Ranked TMDB suggestions (best first); empty without a TMDB key.
     public internal(set) var matches: [TitleMatch] = []
-    public internal(set) var movie: TMDBMovie?
+    /// The confirmed film or episode.
+    public internal(set) var item: LibraryItem?
+    /// What the label says when read as a TV disc's, and TMDB's suggestions for it.
+    public internal(set) var seriesQuery: SeriesQuery?
+    public internal(set) var seriesMatches: [SeriesMatch] = []
+    /// The disc looks like TV, so the window starts with series.
+    public internal(set) var looksLikeSeries = false
+    /// Shared with the other episodes from this disc; nil for a film.
+    @ObservationIgnored var run: DiscRun?
     public internal(set) var title: DiscTitle?
     public internal(set) var titleReason: MainTitleSelector.Reason?
     public internal(set) var step = ""
@@ -113,8 +140,10 @@ public final class Job: Identifiable {
     /// The drive disconnected during this job's rip, or the disk was too full to start it;
     /// the same disc put back in can pick up the confirmed film from here.
     public internal(set) var canResume = false
-    /// The unfinished job for this same disc (`canResume`), for "Rip Again".
-    public internal(set) var earlierAttempt: Job?
+    /// The unfinished job for this same disc (`canResume`), for "Rip Again"; several when
+    /// they are episodes.
+    public internal(set) var earlierAttempts: [Job] = []
+    public var earlierAttempt: Job? { earlierAttempts.first }
     /// Why this job isn't ripping yet, while films ahead of it still use the disk.
     public internal(set) var waitingForSpace: String?
     public internal(set) var notes: [String] = []
@@ -129,10 +158,19 @@ public final class Job: Identifiable {
         self.services = services
     }
 
-    public var displayName: String {
-        if let movie { return movie.year.map { "\(movie.title) (\($0))" } ?? movie.title }
-        return disc.volumeLabel ?? "Disc"
+    public var movie: TMDBMovie? { item?.movie }
+
+    public var displayName: String { item?.displayName ?? disc.volumeLabel ?? "Disc" }
+
+    /// For "Rip Again": the film, or how many episodes are missing.
+    public var earlierName: String? {
+        guard let first = earlierAttempts.first else { return nil }
+        guard let item = first.item, earlierAttempts.count > 1 else { return first.displayName }
+        return "\(earlierAttempts.count) episodes of \(item.title)"
     }
+
+    /// Two episodes came from the same disc.
+    public func sharesDisc(with other: Job) -> Bool { run != nil && run === other.run }
 }
 
 // MARK: - Queue
@@ -214,7 +252,7 @@ public final class JobQueue {
     /// The user confirmed the film in the title window.
     public func confirm(_ job: Job, movie: TMDBMovie) {
         guard job.state == .needsConfirmation, let info = job.discInfo else { return }
-        job.movie = movie
+        job.item = .film(movie)
         switch MainTitleSelector.select(from: info.titles, tmdbRuntimeMinutes: movie.runtime) {
         case .selected(let title, let reason):
             job.title = title
@@ -226,6 +264,45 @@ public final class JobQueue {
             set(job, .failed("The disc has no usable titles."))
         }
         pump()
+    }
+
+    /// The user confirmed the episodes: the disc's job becomes one job per episode, in its
+    /// place in the list. They rip one after another and the disc comes out after the last.
+    @discardableResult
+    public func confirm(_ job: Job, series: TMDBSeries, picks: [EpisodePick]) -> [Job] {
+        guard job.state == .needsConfirmation, !picks.isEmpty, job.services.tvDestination != nil else { return [] }
+        return replace(job, with: picks.map { (.episode(series, $0.episode), $0.title) })
+    }
+
+    private func replace(_ job: Job, with episodes: [(LibraryItem, DiscTitle)]) -> [Job] {
+        guard let index = jobs.firstIndex(where: { $0 === job }) else { return [] }
+        var services = job.services
+        services.destination = services.tvDestination ?? services.destination
+        services.library = services.tvLibrary
+        let run = DiscRun()
+        let new = episodes.map { item, title in
+            let episode = Job(disc: job.disc, services: services)
+            episode.discInfo = job.discInfo
+            episode.item = item
+            episode.title = title
+            episode.run = run
+            episode.state = .waitingToRip
+            return episode
+        }
+        tasks[job.id] = nil
+        jobs.replaceSubrange(index...index, with: new)
+        if confirming === job { confirming = nextToConfirm }
+        pump()
+        return new
+    }
+
+    /// Takes up settings changed while the disc waits (a TV address, a TMDB key).
+    public func reloadServices(_ job: Job) async {
+        guard job.state == .needsConfirmation else { return }
+        let services = makeServices()
+        let complete = await services.complete?() ?? services
+        guard job.state == .needsConfirmation else { return }
+        job.services = complete
     }
 
     public func pickTitle(_ job: Job, _ title: DiscTitle) {
@@ -240,6 +317,15 @@ public final class JobQueue {
         guard let lookup = job.services.lookup,
               let query = LabelCleaner.clean(text, currentYear: currentYear, keepCase: true) else { return }
         job.matches = try await lookup.identify(query: query, discRuntimeSeconds: job.discInfo?.titles.map(\.durationSeconds).max())
+    }
+
+    public func searchSeries(_ job: Job, text: String) async throws {
+        guard let lookup = job.services.seriesLookup, var query = SeriesLabel.parse(text, currentYear: currentYear) else { return }
+        // The disc still knows its season and number when the user corrects the name.
+        query.season = query.season ?? job.seriesQuery?.season
+        query.disc = query.disc ?? job.seriesQuery?.disc
+        job.seriesMatches = try await lookup.identify(query)
+        job.seriesQuery = query
     }
 
     /// "Retry copy": reconnects (the sign-in window may show: the user asked) and copies
@@ -285,22 +371,49 @@ public final class JobQueue {
         guard job.state == .ripping else { cancel(job); return }
         let percent = job.progress.map { " at \(Int($0 * 100))%" } ?? ""
         if ripping === job { ripTask?.cancel() }
+        // The episodes that were still to come from this disc go with it, without a message each.
+        for other in jobs where other !== job && other.sharesDisc(with: job) && other.state == .waitingToRip {
+            other.canResume = true
+            set(other, .failed("Not ripped: the drive disconnected."), quietly: true)
+        }
         job.canResume = true
         job.progress = nil
         set(job, .failed("The drive disconnected during the rip\(percent). Check the cable or port, then put the disc back in."))
         pump()
     }
 
+    /// The disc is out of the drive, or the drive is gone. Whatever is already ripped goes on.
+    public func discRemoved(bsdName: String) {
+        let affected = jobs.filter { $0.disc.bsdName == bsdName && !$0.state.isFinished }
+        if let job = affected.first(where: { $0.state == .ripping }) { driveLost(job) }
+        for job in affected {
+            switch job.state {
+            case .reading, .needsConfirmation, .needsTitlePick, .waitingToRip: cancel(job)
+            default: break
+            }
+        }
+    }
+
     /// "Rip Again" for a disc whose earlier rip was cut off: the film and title confirmed
     /// then, no new confirmation. The old row goes.
     public func ripAgain(_ job: Job) {
-        guard job.state == .needsConfirmation, let earlier = job.earlierAttempt,
-              let movie = earlier.movie, let title = earlier.title,
+        guard job.state == .needsConfirmation, let earlier = job.earlierAttempt, let item = earlier.item else { return }
+        if item.isEpisode {
+            let missing = job.earlierAttempts
+            if job.services.tvDestination == nil { job.services.tvDestination = earlier.services.destination }
+            jobs.removeAll { old in missing.contains { $0 === old } }
+            _ = replace(job, with: missing.compactMap { old in
+                guard let item = old.item, let title = old.title else { return nil }
+                return (item, title)
+            })
+            return
+        }
+        guard let title = earlier.title,
               let same = job.discInfo?.titles.first(where: { $0.index == title.index }) else { return }
-        job.movie = movie
+        job.item = item
         job.title = same
         job.titleReason = earlier.titleReason
-        job.earlierAttempt = nil
+        job.earlierAttempts = []
         jobs.removeAll { $0 === earlier }
         set(job, .waitingToRip)
         pump()
@@ -318,18 +431,22 @@ public final class JobQueue {
             Task {
                 await cleanUp(job)
                 cleaning.remove(job.id)
+                await ejectAfterLastEpisode(job)
                 pump()
             }
         }
         pump()
     }
 
-    public func removeFinished() {
-        jobs.removeAll { $0.state.isFinished }
+    /// Everything of this disc that isn't in the library yet.
+    public func cancelDisc(_ job: Job) {
+        // Waiting ones first, or the next would start ripping as soon as the current one stops.
+        for other in jobs where other.sharesDisc(with: job) && other.state == .waitingToRip { cancel(other) }
+        for other in jobs where other.sharesDisc(with: job) { cancel(other) }
     }
 
-    public func job(forBSDName bsd: String) -> Job? {
-        jobs.last { $0.disc.bsdName == bsd && !$0.state.isFinished }
+    public func removeFinished() {
+        jobs.removeAll { $0.state.isFinished }
     }
 
     // MARK: Stages
@@ -355,10 +472,18 @@ public final class JobQueue {
                     job.warnings.append("TMDB lookup failed: \(error)")
                 }
             }
+            job.seriesQuery = SeriesLabel.query(volumeLabel: job.disc.volumeLabel ?? info.volumeLabel, discName: info.name, currentYear: currentYear)
+            job.looksLikeSeries = EpisodeFinder.looksLikeSeries(info.titles, label: job.seriesQuery)
+            if job.looksLikeSeries, let lookup = job.services.seriesLookup, let query = job.seriesQuery {
+                do { job.seriesMatches = try await lookup.identify(query) }
+                catch { job.warnings.append("TMDB lookup failed: \(error)") }
+            }
             guard job.state == .reading else { return }
-            job.earlierAttempt = jobs.last { earlier in
-                earlier.canResume && earlier.movie != nil && earlier.title != nil
+            if let earlier = jobs.last(where: { earlier in
+                earlier.canResume && earlier.item != nil && earlier.title != nil
                     && earlier.discInfo.map { $0.isSameDisc(as: info) } == true
+            }) {
+                job.earlierAttempts = earlier.run == nil ? [earlier] : jobs.filter { $0.canResume && $0.sharesDisc(with: earlier) }
             }
             set(job, .needsConfirmation)
         } catch {
@@ -377,6 +502,7 @@ public final class JobQueue {
             ripping = next
             ripTask = Task {
                 await self.rip(next)
+                await self.ejectAfterLastEpisode(next)
                 if next.state.isFinished, self.processing !== next { await self.cleanUp(next) }
                 self.ripTask = nil
                 self.ripping = nil
@@ -423,17 +549,18 @@ public final class JobQueue {
     }
 
     private func rip(_ job: Job) async {
-        guard let title = job.title, let movie = job.movie else { return }
+        guard let title = job.title, let item = job.item else { return }
         // Connect to the library first (mounting the share, in dry-run too) and stop a
         // duplicate before the rip rather than after the encode.
         job.step = "Checking the library"
         do {
             // The user just confirmed the film, so a sign-in window is fine here.
             let root = try await job.services.destination.root(allowUI: true)
-            let existing = root.appending(path: job.services.config.settings.naming.moviePath(title: movie.title, year: movie.year, tmdbID: movie.id))
+            let existing = root.appending(path: item.videoPath(job.services.config.settings))
             if await BackgroundWork.fileExists(existing) {
                 guard job.state == .ripping else { return }
-                set(job, .failed("Already in the library: \(existing.path)"))
+                // Common for a disc ripped in part before, so no failure.
+                set(job, item.isEpisode ? .skipped("Already in the library") : .failed("Already in the library: \(existing.path)"))
                 return
             }
         } catch {
@@ -444,15 +571,16 @@ public final class JobQueue {
         guard job.state == .ripping else { return }
         job.step = "Ripping title \(title.index) (\(title.formattedDuration))"
         job.progress = 0
-        let folder = job.services.config.workingFolder.appending(path: "rip-\(movie.id)-\(job.id.uuidString.prefix(8))")
+        let folder = job.services.config.workingFolder.appending(path: "rip-\(item.id)-\(job.id.uuidString.prefix(8))")
         job.ripFolder = folder
         do {
             let file = try await job.services.reader.rip(job.disc.source, title: title.index, into: folder, onProgress: progressSink(job))
             guard job.state == .ripping else { return }
             job.rippedFile = file
             job.progress = nil
+            job.run?.anyRipped = true
             set(job, .waitingToProcess)
-            await ejectIfWanted(job)
+            if job.run == nil { await ejectIfWanted(job) }
         } catch {
             guard job.state == .ripping else { return }
             set(job, .failed("Rip failed: \(error)"))
@@ -460,7 +588,7 @@ public final class JobQueue {
     }
 
     private func process(_ job: Job) async {
-        guard let file = job.rippedFile, let movie = job.movie else { return }
+        guard let file = job.rippedFile, let item = job.item else { return }
         let services = job.services
         // A dry-run rip writes nothing, so there is no file to probe and plan from.
         if services.performer.isDryRun && !FileManager.default.fileExists(atPath: file.path) {
@@ -478,7 +606,7 @@ public final class JobQueue {
         // Silent: nobody may be at the Mac when a long encode ends.
         let destination = services.destination
         config.reconnect = { try await destination.root() }
-        let filmJob = FilmJob(rippedFile: file, movie: movie, discKind: job.discInfo?.kind ?? job.disc.kind)
+        let filmJob = FilmJob(rippedFile: file, item: item, discKind: job.discInfo?.kind ?? job.disc.kind)
         do {
             let report = try await services.processor.run(filmJob, config: config, onEvent: { event in
                 Task { @MainActor in Self.apply(event, to: job) }
@@ -521,10 +649,10 @@ public final class JobQueue {
             job.warnings.append("No \(kind.rawValue) subtitles: \(reason)")
         }
         await cleanUp(job)
-        if let library = services.library, let movie = job.movie {
+        if let library = services.library, let item = job.item {
             job.step = "Updating Plex"
             job.progress = nil
-            job.notes += await library.filmAdded(movie: movie, videoPath: report.videoPath)
+            job.notes += await library.added(item, videoPath: report.videoPath)
         }
         job.progress = nil
         set(job, .done)
@@ -543,19 +671,33 @@ public final class JobQueue {
 
     // MARK: Helpers
 
-    private func set(_ job: Job, _ state: JobState) {
+    /// `quietly`: no notification, for what another job's message already covers.
+    private func set(_ job: Job, _ state: JobState, quietly: Bool = false) {
         job.state = state
         if state.isFinished { tasks[job.id] = nil }
         if confirming === job, !state.needsUser { confirming = nextToConfirm }
+        if quietly { return }
         if state.isFinished || state.needsUser { onChange?(job) }
         if case .waitingForLibrary = state { onChange?(job) }
         if case .failed(let reason) = state, let library = job.services.library {
-            let movie = job.movie, label = job.displayName
+            let item = job.item, label = job.displayName
             Task {
-                let notes = await library.jobFailed(movie: movie, label: label, reason: reason)
+                let notes = await library.jobFailed(item, label: label, reason: reason)
                 job.notes += notes
             }
         }
+    }
+
+    /// Once no episode of the disc is waiting to be ripped any more, whether ripped, failed or
+    /// cancelled. Not when none was ripped: then the user may want to try again.
+    private func ejectAfterLastEpisode(_ job: Job) async {
+        // A cancelled rip may still be stopping; it comes here itself afterwards.
+        if let ripping, ripping !== job, ripping.sharesDisc(with: job) { return }
+        guard let run = job.run, run.anyRipped, !run.ejected,
+              !jobs.contains(where: { $0.sharesDisc(with: job) && ($0.state == .waitingToRip || $0.state == .ripping) }),
+              !jobs.contains(where: { $0.sharesDisc(with: job) && $0.canResume }) else { return }
+        run.ejected = true
+        await ejectIfWanted(job)
     }
 
     /// Ejects a real disc once it is ripped, so the next one can go in while this one encodes.

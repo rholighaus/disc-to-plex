@@ -19,7 +19,9 @@ public final class PlexAccount {
 
     public private(set) var state: State = .signedOut
     public private(set) var servers: [PlexClient.Server] = []
+    /// Film libraries.
     public private(set) var sections: [PlexClient.Section] = []
+    public private(set) var tvSections: [PlexClient.Section] = []
     public private(set) var busy = false
     public private(set) var message: String?
 
@@ -129,6 +131,7 @@ public final class PlexAccount {
         cancelSignIn()
         servers = []
         sections = []
+        tvSections = []
         message = nil
     }
 
@@ -193,13 +196,15 @@ public final class PlexAccount {
         busy = true
         defer { busy = false }
         do {
-            let found = try await client().sections(server: server, token: token).filter { $0.type == "movie" }
+            let found = try await client().sections(server: server, token: token)
             guard mine == generation else { return }
-            sections = found
+            sections = found.filter { $0.type == "movie" }
+            tvSections = found.filter { $0.type == "show" }
             message = sections.isEmpty ? "This server has no film libraries." : nil
         } catch {
             guard mine == generation else { return }
             sections = []
+            tvSections = []
             message = "Could not list libraries: \(error)"
         }
     }

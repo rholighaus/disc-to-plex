@@ -6,11 +6,16 @@ import Foundation
 /// ids, so a 200 only proves that HA was reached (docs/DECISIONS.md).
 public enum HomeAssistantWebhook {
     public struct Event: Sendable, Equatable, Encodable {
-        public enum Kind: String, Sendable, Encodable { case filmDone = "film_done", filmFailed = "film_failed", test }
+        public enum Kind: String, Sendable, Encodable { case filmDone = "film_done", filmFailed = "film_failed",
+                                                              episodeDone = "episode_done", episodeFailed = "episode_failed", test }
         public var event: Kind
         public var title: String?
         public var year: Int?
         public var tmdbID: Int?
+        /// Episodes only; `title`, `year` and `tmdb_id` are then the series'.
+        public var season: Int?
+        public var episode: Int?
+        public var episodeTitle: String?
         public var path: String?
         public var reason: String?
         public var dryRun: Bool
@@ -22,7 +27,8 @@ public enum HomeAssistantWebhook {
         }
 
         enum CodingKeys: String, CodingKey {
-            case event, title, year, path, reason
+            case event, title, year, path, reason, season, episode
+            case episodeTitle = "episode_title"
             case tmdbID = "tmdb_id"
             case dryRun = "dry_run"
         }

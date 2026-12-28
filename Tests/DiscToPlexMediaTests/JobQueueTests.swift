@@ -27,12 +27,12 @@ final class GatedProcessor: FilmProcessing, @unchecked Sendable {
     var started: [Int] = []
     var gates: [CheckedContinuation<Void, Never>] = []
     func run(_ job: FilmJob, config: PipelineConfig, onEvent: @escaping @Sendable (PipelineEvent) -> Void) async throws -> PipelineReport {
-        lock.withLock { started.append(job.movie.id) }
+        lock.withLock { started.append(job.item.tmdbID) }
         onEvent(.encoding(fraction: 0.3))
         await withCheckedContinuation { c in lock.withLock { gates.append(c) } }
         return PipelineReport(dryRun: false, plan: MediaPlan(video: VideoPlan(sourceIndex: 0, action: .copy, deinterlace: .none, dynamicRange: .sdr, stripDolbyVision: false, displayAspectRatio: nil), audio: [], subtitles: [], notes: []), scanType: nil,
                               videoPath: config.destinationRoot.appending(path: "x.mkv"), subtitlePaths: [:], missingSubtitles: [:],
-                              actions: [], notes: ["processed \(job.movie.id)"])
+                              actions: [], notes: ["processed \(job.item.tmdbID)"])
     }
     func deliver(_ prepared: PreparedFilm, to root: URL, onEvent: @escaping @Sendable (PipelineEvent) -> Void) async throws -> PipelineReport {
         throw CancellationError()
@@ -172,11 +172,11 @@ final class RecordingLibrary: LibraryNotifying, @unchecked Sendable {
     let lock = NSLock()
     var added: [Int] = []
     var failed: [String] = []
-    func filmAdded(movie: TMDBMovie, videoPath: URL) async -> [String] {
-        lock.withLock { added.append(movie.id) }
+    func added(_ item: LibraryItem, videoPath: URL) async -> [String] {
+        lock.withLock { added.append(item.tmdbID) }
         return ["library updated"]
     }
-    func jobFailed(movie: TMDBMovie?, label: String, reason: String) async -> [String] {
+    func jobFailed(_ item: LibraryItem?, label: String, reason: String) async -> [String] {
         lock.withLock { failed.append(reason) }
         return ["webhook sent"]
     }

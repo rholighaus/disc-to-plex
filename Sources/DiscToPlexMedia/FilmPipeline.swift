@@ -1,15 +1,15 @@
 import DiscToPlexCore
 import Foundation
 
-/// A ripped main feature, confirmed against TMDB, ready to process.
+/// A ripped film or episode, confirmed against TMDB, ready to process.
 public struct FilmJob: Sendable {
     public var rippedFile: URL
-    public var movie: TMDBMovie
+    public var item: LibraryItem
     public var discKind: DiscKind
 
-    public init(rippedFile: URL, movie: TMDBMovie, discKind: DiscKind) {
+    public init(rippedFile: URL, item: LibraryItem, discKind: DiscKind) {
         self.rippedFile = rippedFile
-        self.movie = movie
+        self.item = item
         self.discKind = discKind
     }
 }
@@ -37,7 +37,7 @@ public struct PipelineConfig: Sendable {
 /// An encoded film with its sidecars in the working folder, waiting to be copied into
 /// the library. Kept when the copy can't happen, so a retry needs no re-encode.
 public struct PreparedFilm: Sendable {
-    public var movie: TMDBMovie
+    public var item: LibraryItem
     public var jobFolder: URL
     public var encoded: URL
     public var subtitles: [SubtitleKind: URL]
@@ -47,9 +47,9 @@ public struct PreparedFilm: Sendable {
     public var notes: [String]
     public var settings: Settings
 
-    public init(movie: TMDBMovie, jobFolder: URL, encoded: URL, subtitles: [SubtitleKind: URL], missingSubtitles: [SubtitleKind: String],
+    public init(item: LibraryItem, jobFolder: URL, encoded: URL, subtitles: [SubtitleKind: URL], missingSubtitles: [SubtitleKind: String],
                 plan: MediaPlan, scanType: ScanType?, notes: [String], settings: Settings) {
-        self.movie = movie
+        self.item = item
         self.jobFolder = jobFolder
         self.encoded = encoded
         self.subtitles = subtitles
@@ -128,12 +128,10 @@ public struct FilmPipeline: Sendable {
     public func run(_ job: FilmJob, config: PipelineConfig,
                     onEvent: @escaping @Sendable (PipelineEvent) -> Void = { _ in }) async throws -> PipelineReport {
         let settings = config.settings
-        let naming = settings.naming
-        let movie = job.movie
         var notes: [String] = []
 
         // Fail before hours of encoding if the film is already there.
-        let videoPath = config.destinationRoot.appending(path: naming.moviePath(title: movie.title, year: movie.year, tmdbID: movie.id))
+        let videoPath = config.destinationRoot.appending(path: job.item.videoPath(settings))
         if FileManager.default.fileExists(atPath: videoPath.path) {
             throw PipelineError.alreadyInLibrary(videoPath)
         }
@@ -158,13 +156,13 @@ public struct FilmPipeline: Sendable {
         }
 
         // 3. Plan.
-        let planningContext = PlanningContext(discKind: job.discKind, originalLanguage: movie.language, scanType: scanType)
+        let planningContext = PlanningContext(discKind: job.discKind, originalLanguage: job.item.originalLanguage, scanType: scanType)
         let plan = try MediaPlanner.plan(media, context: planningContext, preferences: settings.planningPreferences)
         onEvent(.planned(plan.notes))
 
         // 4. Encode into the working folder.
         // Its own folder per try: ffmpeg never overwrites, so a leftover would block the film.
-        let jobFolder = config.workingFolder.appending(path: "job-\(movie.id)-\(UUID().uuidString.prefix(8))")
+        let jobFolder = config.workingFolder.appending(path: "job-\(job.item.id)-\(UUID().uuidString.prefix(8))")
         do {
             return try await prepareAndDeliver(job, config: config, media: media, plan: plan, scanType: scanType, notes: notes,
                                                jobFolder: jobFolder, onEvent: onEvent)
@@ -180,15 +178,13 @@ public struct FilmPipeline: Sendable {
                                    notes: [String], jobFolder: URL,
                                    onEvent: @escaping @Sendable (PipelineEvent) -> Void) async throws -> PipelineReport {
         let settings = config.settings
-        let movie = job.movie
         var notes = notes
-        let base = PlexNaming.baseName(title: movie.title, year: movie.year, tmdbID: movie.id)
+        let base = job.item.baseName
         let encoded = jobFolder.appending(path: "\(base).mkv")
         try await performer.perform(.createDirectory(jobFolder))
-        let titleTag = movie.year.map { "\(movie.title) (\($0))" } ?? movie.title
         let duration = media.durationSeconds
         try await performer.perform(
-            .runTool(.ffmpeg, arguments: FFmpegArguments.encode(plan: plan, input: job.rippedFile.path, output: encoded.path, title: titleTag),
+            .runTool(.ffmpeg, arguments: FFmpegArguments.encode(plan: plan, input: job.rippedFile.path, output: encoded.path, title: job.item.displayName),
                      writes: [encoded]),
             progress: { line in
                 if let f = FFmpegProgress.fraction(line: line, durationSeconds: duration) { onEvent(.encoding(fraction: f)) }
@@ -231,7 +227,7 @@ public struct FilmPipeline: Sendable {
             }
         }
 
-        let prepared = PreparedFilm(movie: movie, jobFolder: jobFolder, encoded: encoded, subtitles: produced,
+        let prepared = PreparedFilm(item: job.item, jobFolder: jobFolder, encoded: encoded, subtitles: produced,
                                     missingSubtitles: missing, plan: plan, scanType: scanType, notes: notes, settings: settings)
 
         // 6. Find the library again: the share may have gone during the encode.
@@ -252,9 +248,8 @@ public struct FilmPipeline: Sendable {
     /// Cancelling stops it until the film itself is in place; after that it finishes.
     public func deliver(_ prepared: PreparedFilm, to root: URL,
                         onEvent: @escaping @Sendable (PipelineEvent) -> Void = { _ in }) async throws -> PipelineReport {
-        let movie = prepared.movie
-        let naming = prepared.settings.naming
-        let videoPath = root.appending(path: naming.moviePath(title: movie.title, year: movie.year, tmdbID: movie.id))
+        let item = prepared.item
+        let videoPath = root.appending(path: item.videoPath(prepared.settings))
         onEvent(.copying)
         var subtitlePaths: [SubtitleKind: URL] = [:]
         var warnings: [String] = []
@@ -270,7 +265,7 @@ public struct FilmPipeline: Sendable {
                 var paths: [SubtitleKind: URL] = [:]
                 var warnings: [String] = []
                 for (kind, file) in prepared.subtitles.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
-                    let dest = root.appending(path: naming.subtitlePath(title: movie.title, year: movie.year, tmdbID: movie.id, language: .english, kind: kind))
+                    let dest = root.appending(path: item.subtitlePath(prepared.settings, language: .english, kind: kind))
                     do {
                         try await copyUnlessDone(file, to: dest)
                         paths[kind] = dest
@@ -372,8 +367,7 @@ public struct FilmPipeline: Sendable {
         case .openSubtitles(let hearingImpaired, let foreignPartsOnly):
             guard let downloader else { throw SubtitleDownloadError.notConfigured }
             let hash = try? OpenSubtitlesHash.hash(of: context.job.rippedFile)   // read-only
-            let query = OpenSubtitlesClient.Query(tmdbID: context.job.movie.id, hearingImpaired: hearingImpaired,
-                                                  foreignPartsOnly: foreignPartsOnly, movieHash: hash)
+            let query = context.job.item.subtitleQuery(hearingImpaired: hearingImpaired, foreignPartsOnly: foreignPartsOnly, movieHash: hash)
             let candidates = try await downloader.candidates(query, videoFPS: context.fps)
             guard !candidates.isEmpty else { return false }
             if performer.isDryRun {

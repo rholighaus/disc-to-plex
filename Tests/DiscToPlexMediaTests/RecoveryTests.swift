@@ -12,7 +12,7 @@ func sampleFilm(_ folder: URL, movie: TMDBMovie = TMDBMovie(id: 7, title: "Film"
     try Data("1\n00:00:01,000 --> 00:00:02,000\nHi\n".utf8).write(to: srt)
     let plan = MediaPlan(video: VideoPlan(sourceIndex: 0, action: .copy, deinterlace: .none, dynamicRange: .sdr, stripDolbyVision: false, displayAspectRatio: nil),
                          audio: [], subtitles: [], notes: [])
-    return PreparedFilm(movie: movie, jobFolder: folder, encoded: encoded, subtitles: [.regular: srt], missingSubtitles: [:],
+    return PreparedFilm(item: .film(movie), jobFolder: folder, encoded: encoded, subtitles: [.regular: srt], missingSubtitles: [:],
                         plan: plan, scanType: nil, notes: [], settings: testSettings())
 }
 
@@ -47,6 +47,19 @@ struct DeliveryTests {
         #expect(report.videoPath == folder.appending(path: "Film (2001) {tmdb-7}.mkv"))
         #expect(FileManager.default.fileExists(atPath: folder.appending(path: "Film (2001) {tmdb-7}.en.srt").path))
         #expect(!FileManager.default.fileExists(atPath: prepared.jobFolder.path))      // cleaned up
+    }
+
+    @Test func anEpisodeGoesIntoItsSeasonFolder() async throws {
+        let root = try makeTempDir("deliver-episode")
+        let work = root.appending(path: "work"), lib = root.appending(path: "tv")
+        var prepared = try sampleFilm(work.appending(path: "job-55"))
+        prepared.item = .episode(FakeSeriesLookup.series, FakeSeriesLookup.season[2])
+        prepared.settings.tvDestination.moviesFolder = ""
+        let report = try await FilmPipeline(performer: LivePerformer(removableRoots: [work]), log: ActionLog()).deliver(prepared, to: lib)
+        let base = "Show (1983) {tmdb-55}/Season 01/Show (1983) - s01e03 - E3"
+        #expect(FileManager.default.fileExists(atPath: lib.appending(path: base + ".mkv").path))
+        #expect(FileManager.default.fileExists(atPath: lib.appending(path: base + ".en.srt").path))
+        #expect(report.warnings.isEmpty && !FileManager.default.fileExists(atPath: prepared.jobFolder.path))
     }
 
     @Test func aLeftoverSubtitleFileOnlyWarns() async throws {
@@ -91,7 +104,7 @@ final class UnreachableProcessor: FilmProcessing, @unchecked Sendable {
     var deliveredTo: [URL] = []
     init(folder: URL) { self.folder = folder }
     func run(_ job: FilmJob, config: PipelineConfig, onEvent: @escaping @Sendable (PipelineEvent) -> Void) async throws -> PipelineReport {
-        throw PipelineError.libraryUnavailable(try sampleFilm(folder, movie: job.movie), reason: "The share disconnected before the copy.")
+        throw PipelineError.libraryUnavailable(try sampleFilm(folder, movie: job.item.movie!), reason: "The share disconnected before the copy.")
     }
     func deliver(_ prepared: PreparedFilm, to root: URL, onEvent: @escaping @Sendable (PipelineEvent) -> Void) async throws -> PipelineReport {
         lock.withLock { deliveredTo.append(root) }
