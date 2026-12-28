@@ -25,6 +25,9 @@ final class SteppedReader: DiscReading, @unchecked Sendable {
     private let lock = NSLock()
     private var log: [Int] = []
     var broken: Set<Int> = []
+    /// Fails only the first time.
+    var shaky: Set<Int> = []
+    var slow: Set<Int> = []
     let gate = HTTPGate()
     var ripped: [Int] { lock.withLock { log } }
     let titles = [2500, 2500, 2501].enumerated().map { DiscTitle(index: $0.offset, durationSeconds: $0.element) }
@@ -34,7 +37,9 @@ final class SteppedReader: DiscReading, @unchecked Sendable {
     func rip(_ source: MakeMKVArguments.Source, title: Int, into folder: URL, onProgress: (@Sendable (RipProgress) -> Void)?) async throws -> URL {
         lock.withLock { log.append(title) }
         await gate.wait()
+        if slow.contains(title) { try await Task.sleep(for: .seconds(4)) }
         try Task.checkCancellation()
+        if shaky.contains(title), ripped.filter({ $0 == title }).count == 1 { throw RipError.noTitles(lastMessage: "hiccup") }
         if broken.contains(title) { throw RipError.noTitles(lastMessage: "scratched") }
         return try await FakeReader(ripDelay: .milliseconds(1)).rip(source, title: title, into: folder, onProgress: nil)
     }
@@ -49,7 +54,7 @@ final class EjectRecorder: ActionPerformer, @unchecked Sendable {
     var isDryRun: Bool { false }
     var ejects: [String] { lock.withLock { log } }
     func perform(_ action: Action, progress: (@Sendable (String) -> Void)?) async throws {
-        if case .eject(let device) = action { lock.withLock { log.append(device) }; return }
+        if case .eject(let device) = action { try Task.checkCancellation(); lock.withLock { log.append(device) }; return }
         try await others.perform(action, progress: progress)
     }
 }
@@ -76,6 +81,7 @@ struct SeriesQueueTests {
             s.tvLibrary = library
             return s
         }
+        queue.ripRetryDelay = .milliseconds(1)
     }
 
     func confirmed() async throws -> [Job] {
@@ -106,6 +112,29 @@ struct SeriesQueueTests {
         try await waitUntil { jobs.allSatisfy(\.state.isFinished) && !queue.isBusy }
         guard case .failed = jobs[1].state else { Issue.record("expected a failure, got \(jobs[1].state)"); return }
         #expect(jobs[0].state == .done && jobs[2].state == .done && performer.ejects.count == 1)
+        #expect(reader.ripped == [0, 1, 1, 2])
+    }
+
+    @Test func aSecondTryCanSaveARip() async throws {
+        reader.shaky = [0]
+        let jobs = try await confirmed()
+        reader.gate.open()
+        try await waitUntil { jobs.allSatisfy(\.state.isFinished) && !queue.isBusy }
+        #expect(jobs.allSatisfy { $0.state == .done } && reader.ripped == [0, 0, 1, 2])
+        #expect(jobs[0].notes.contains { $0.hasPrefix("First try failed") } && jobs[0].warnings.isEmpty)
+        let left = (try? FileManager.default.contentsOfDirectory(atPath: root.appending(path: "work").path)) ?? []
+        #expect(left.isEmpty)
+    }
+
+    /// Cancelled after the first episode was ripped: the disc still comes out.
+    @Test func cancelAllLaterStillEjects() async throws {
+        reader.slow = [1]
+        reader.gate.open()
+        let jobs = try await confirmed()
+        try await waitUntil { reader.ripped.count == 2 && jobs[1].state == .ripping }
+        queue.cancelDisc(jobs[1])
+        try await waitUntil { !queue.isBusy }
+        #expect(performer.ejects == ["disktest9"] && jobs.allSatisfy(\.warnings.isEmpty))
     }
 
     @Test func episodesAlreadyThereAreSkipped() async throws {

@@ -25,6 +25,23 @@ struct DiscRipperTests {
         func add(_ p: RipProgress) { lock.withLock { items.append(p) } }
     }
 
+    @Test func aFailedRipSaysWhatMakeMKVSaid() {
+        let messages = ["Error reading sector 5", "Copy failed"]
+        #expect("\(RipError.toolFailed(.nonZeroExit(tool: "makemkvcon", code: 11, stderrTail: ""), messages: messages))"
+            == "makemkvcon failed (code 11)\nMakeMKV said: Error reading sector 5 / Copy failed")
+        #expect("\(RipError.toolFailed(.crashed(tool: "makemkvcon", signal: 11), messages: []))" == "makemkvcon crashed (signal 11)")
+        let tracker = ProgressTracker(nil)
+        for n in 1...4 { tracker.consume(#"MSG:5000,0,0,"message \#(n)","",""#) }
+        #expect(tracker.lastMessages == ["message 2", "message 3", "message 4"])
+    }
+
+    /// The real runner tells a crash from an error code, and the messages come along.
+    @Test func realToolFailures() async throws {
+        let runner = SystemProcessRunner(), sh = URL(filePath: "/bin/sh")
+        await #expect(throws: ProcessError.crashed(tool: "sh", signal: SIGSEGV)) { try await runner.runChecked(sh, arguments: ["-c", "kill -SEGV $$"]) }
+        await #expect(throws: ProcessError.nonZeroExit(tool: "sh", code: 11, stderrTail: "")) { try await runner.runChecked(sh, arguments: ["-c", "exit 11"]) }
+    }
+
     @Test func infoParsesTitlesAndReportsProgress() async throws {
         let out = """
         PRGC:3102,0,"Processing title sets"

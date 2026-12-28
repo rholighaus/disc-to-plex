@@ -6,11 +6,15 @@ public enum RipError: Error, Equatable, CustomStringConvertible {
     case noTitles(lastMessage: String?)
     /// The rip ended without producing a file.
     case noOutput(lastMessage: String?)
+    /// makemkvcon crashed or gave an error code; with its last messages.
+    case toolFailed(ProcessError, messages: [String])
 
     public var description: String {
         switch self {
         case .noTitles(let m): return "MakeMKV found no titles" + (m.map { ": \($0)" } ?? "")
         case .noOutput(let m): return "MakeMKV produced no file" + (m.map { ": \($0)" } ?? "")
+        case .toolFailed(let error, let messages):
+            return "\(error)" + (messages.isEmpty ? "" : "\nMakeMKV said: " + messages.joined(separator: " / "))
         }
     }
 }
@@ -58,9 +62,14 @@ public struct DiscRipper: Sendable {
         let before = Set(mkvFiles(in: folder))
         let tracker = ProgressTracker(onProgress)
         let placeholder = folder.appending(path: "title_t\(String(format: "%02d", title)).mkv")
-        try await performer.perform(.runTool(.makemkvcon,
-            arguments: MakeMKVArguments.rip(source, titleIndex: title, outputFolder: folder.path), writes: [placeholder]),
-            progress: { tracker.consume($0) })
+        do {
+            try await performer.perform(.runTool(.makemkvcon,
+                arguments: MakeMKVArguments.rip(source, titleIndex: title, outputFolder: folder.path), writes: [placeholder]),
+                progress: { tracker.consume($0) })
+        } catch let error as ProcessError {
+            // MakeMKV gives its reasons as messages on stdout, not on stderr.
+            throw RipError.toolFailed(error, messages: tracker.lastMessages)
+        }
         if performer.isDryRun { return placeholder }
         let new = mkvFiles(in: folder).filter { !before.contains($0) }
         guard let file = new.max(by: { size($0) < size($1) }), size(file) > 0 else {
@@ -84,11 +93,13 @@ final class ProgressTracker: @unchecked Sendable {
     private let lock = NSLock()
     private let callback: (@Sendable (RipProgress) -> Void)?
     private var step = ""
-    private var message: String?
+    private var messages: [String] = []
 
     init(_ callback: (@Sendable (RipProgress) -> Void)?) { self.callback = callback }
 
-    var lastMessage: String? { lock.withLock { message } }
+    var lastMessage: String? { lastMessages.last }
+    /// The last three; the reason often comes just before a general "failed".
+    var lastMessages: [String] { lock.withLock { messages } }
 
     func consume(_ line: String) {
         var report: RipProgress?
@@ -97,7 +108,7 @@ final class ProgressTracker: @unchecked Sendable {
             case .currentTitle(let t): step = t
             case .totalTitle(let t) where step.isEmpty: step = t
             case .progress(_, let total): report = RipProgress(step: step, fraction: min(1, max(0, total)))
-            case .message(_, let text): message = text
+            case .message(_, let text): messages = (messages + [text]).suffix(3)
             default: break
             }
         }

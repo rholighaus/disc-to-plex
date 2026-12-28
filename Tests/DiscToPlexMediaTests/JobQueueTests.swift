@@ -221,6 +221,30 @@ struct JobQueueLibraryTests {
         #expect(!folderLog.actions.contains { if case .eject = $0 { return true } else { return false } })
     }
 
+    @Test func encodesWithTheSettingsOfTheMoment() async throws {
+        final class Seen: FilmProcessing, @unchecked Sendable {
+            var quality: Int?
+            func run(_ job: FilmJob, config: PipelineConfig, onEvent: @escaping @Sendable (PipelineEvent) -> Void) async throws -> PipelineReport {
+                quality = config.settings.encoding.hevcQuality
+                return try await InstantProcessor().run(job, config: config, onEvent: onEvent)
+            }
+            func deliver(_ prepared: PreparedFilm, to root: URL, onEvent: @escaping @Sendable (PipelineEvent) -> Void) async throws -> PipelineReport { throw CancellationError() }
+        }
+        let root = try makeTempDir("quality"), seen = Seen()
+        var settings = testSettings()
+        settings.encoding.hevcQuality = 65
+        let q = JobQueue {
+            let config = PipelineConfig(settings: settings, destinationRoot: root.appending(path: "lib"), workingFolder: root.appending(path: "work"))
+            return JobServices(reader: FakeReader(), processor: seen, lookup: nil, performer: LivePerformer(removableRoots: [config.workingFolder]), config: config)
+        }
+        let job = q.add(disc)
+        try await waitUntil { job.state == .needsConfirmation }
+        q.confirm(job, movie: film)
+        settings.encoding.hevcQuality = 56
+        try await waitUntil { job.state.isFinished }
+        #expect(job.state == .done && seen.quality == 56)
+    }
+
     @Test func duplicateIsStoppedBeforeTheRip() async throws {
         let root = try makeTempDir("dup")
         let existing = root.appending(path: "lib").appending(path: testSettings().naming.moviePath(title: "Film", year: 2020, tmdbID: 9))

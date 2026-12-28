@@ -5,8 +5,11 @@ public struct ProcessResult: Sendable, Equatable {
     public var stdout: String
     /// The last part of stderr (bounded, for error messages and idet summaries).
     public var stderr: String
+    /// Ended by a signal, whose number is then `exitCode`: it crashed or was killed.
+    public var crashed: Bool
 
-    public init(exitCode: Int32, stdout: String, stderr: String) {
+    public init(exitCode: Int32, stdout: String, stderr: String, crashed: Bool = false) {
+        self.crashed = crashed
         self.exitCode = exitCode
         self.stdout = stdout
         self.stderr = stderr
@@ -16,6 +19,7 @@ public struct ProcessResult: Sendable, Equatable {
 public enum ProcessError: Error, Equatable, CustomStringConvertible {
     case launchFailed(String)
     case nonZeroExit(tool: String, code: Int32, stderrTail: String)
+    case crashed(tool: String, signal: Int32)
 
     /// Shown to the user as is: the tool's own words, with real line breaks.
     public var description: String {
@@ -24,6 +28,7 @@ public enum ProcessError: Error, Equatable, CustomStringConvertible {
         case .nonZeroExit(let tool, let code, let stderrTail):
             let said = stderrTail.trimmingCharacters(in: .whitespacesAndNewlines)
             return "\(tool) failed (code \(code))" + (said.isEmpty ? "" : ":\n\(said)")
+        case .crashed(let tool, let signal): return "\(tool) crashed (signal \(signal))"
         }
     }
 }
@@ -43,6 +48,7 @@ extension ProcessRunning {
     /// Runs and throws on a non-zero exit.
     public func runChecked(_ executable: URL, arguments: [String], onStdoutLine: (@Sendable (String) -> Void)? = nil) async throws -> ProcessResult {
         let result = try await run(executable, arguments: arguments, onStdoutLine: onStdoutLine)
+        if result.crashed { throw ProcessError.crashed(tool: executable.lastPathComponent, signal: result.exitCode) }
         guard result.exitCode == 0 else {
             throw ProcessError.nonZeroExit(tool: executable.lastPathComponent, code: result.exitCode,
                                            stderrTail: String(result.stderr.suffix(2000)))
@@ -81,7 +87,8 @@ public struct SystemProcessRunner: ProcessRunning {
                     out.consume(outPipe.fileHandleForReading.readDataToEndOfFile())
                     err.consume(errPipe.fileHandleForReading.readDataToEndOfFile())
                     out.finish(); err.finish()
-                    cont.resume(returning: ProcessResult(exitCode: p.terminationStatus, stdout: out.text, stderr: err.text))
+                    cont.resume(returning: ProcessResult(exitCode: p.terminationStatus, stdout: out.text, stderr: err.text,
+                                                       crashed: p.terminationReason == .uncaughtSignal))
                 }
                 do {
                     try running.start(process)

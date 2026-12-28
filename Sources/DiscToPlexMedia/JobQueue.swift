@@ -200,6 +200,8 @@ public final class JobQueue {
     @ObservationIgnored private var ripTask: Task<Void, Never>?
     @ObservationIgnored private var processTask: Task<Void, Never>?
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
+    /// Before a failed rip's second try; shorter in tests.
+    @ObservationIgnored var ripRetryDelay: Duration = .seconds(5)
     @ObservationIgnored let currentYear = Calendar.current.component(.year, from: Date())
 
     /// `freeSpace` is replaced in tests.
@@ -583,10 +585,21 @@ public final class JobQueue {
         guard job.state == .ripping else { return }
         job.step = "Ripping title \(title.index) (\(title.formattedDuration))"
         job.progress = 0
-        let folder = job.services.config.workingFolder.appending(path: "rip-\(item.id)-\(job.id.uuidString.prefix(8))")
-        job.ripFolder = folder
         do {
-            let file = try await job.services.reader.rip(job.disc.source, title: title.index, into: folder, onProgress: progressSink(job))
+            let file: URL
+            do {
+                file = try await rip(job, title: title, name: "rip-\(item.id)-\(job.id.uuidString.prefix(8))")
+            } catch {
+                // Once more: a single failure is often a hiccup of the drive or of MakeMKV.
+                guard job.state == .ripping, !(error is CancellationError) else { throw error }
+                job.notes.append("First try failed: \(error)")
+                job.step = "The rip failed; trying once more"
+                job.progress = nil
+                try await Task.sleep(for: ripRetryDelay)
+                await cleanUp(job)
+                guard job.state == .ripping else { return }
+                file = try await rip(job, title: title, name: "rip-\(item.id)-\(job.id.uuidString.prefix(8))-2")
+            }
             guard job.state == .ripping else { return }
             job.rippedFile = file
             job.progress = nil
@@ -595,8 +608,15 @@ public final class JobQueue {
             if job.run == nil { await ejectIfWanted(job) }
         } catch {
             guard job.state == .ripping else { return }
-            set(job, .failed("Rip failed: \(error)"))
+            set(job, .failed("Rip failed twice: \(error)"))
         }
+    }
+
+    /// Into a folder of its own: a half-written file from another try must not be in the way.
+    private func rip(_ job: Job, title: DiscTitle, name: String) async throws -> URL {
+        let folder = job.services.config.workingFolder.appending(path: name)
+        job.ripFolder = folder
+        return try await job.services.reader.rip(job.disc.source, title: title.index, into: folder, onProgress: progressSink(job))
     }
 
     private func process(_ job: Job) async {
@@ -610,6 +630,10 @@ public final class JobQueue {
         }
         job.step = "Connecting to the library"
         var config = services.config
+        // As set now, not when the disc went in: the user may have changed them meanwhile.
+        let current = makeServices().config.settings
+        config.settings.encoding = current.encoding
+        config.settings.subtitles = current.subtitles
         // Not reachable right now: encode anyway. It is looked up again before the copy, and
         // the encode then waits for "Retry Copy" if need be.
         if let root = try? await services.destination.root() { config.destinationRoot = root }
@@ -710,7 +734,8 @@ public final class JobQueue {
               !jobs.contains(where: { $0.sharesDisc(with: job) && ($0.state == .waitingToRip || $0.state == .ripping) }),
               !jobs.contains(where: { $0.sharesDisc(with: job) && $0.canResume }) else { return }
         run.ejected = true
-        await ejectIfWanted(job)
+        // On its own: after "Cancel All" this runs in the cancelled rip's task.
+        await Task { await ejectIfWanted(job) }.value
     }
 
     /// Ejects a real disc once it is ripped, so the next one can go in while this one encodes.
