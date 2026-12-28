@@ -102,11 +102,18 @@ public enum JobState: Sendable, Equatable {
     }
 }
 
-/// One disc's time in the drive, shared by the episodes ripped from it.
+/// What the episodes ripped from one disc share.
 @MainActor
 final class DiscRun {
     var anyRipped = false
     var ejected = false
+}
+
+/// A disc from going in to coming out. The next one gets the same device name, so only this
+/// tells whether the disc in the drive is still the job's.
+@MainActor
+final class DiscStay {
+    var isOver = false
 }
 
 @MainActor @Observable
@@ -129,6 +136,7 @@ public final class Job: Identifiable {
     public internal(set) var looksLikeSeries = false
     /// Shared with the other episodes from this disc; nil for a film.
     @ObservationIgnored var run: DiscRun?
+    @ObservationIgnored let stay: DiscStay
     public internal(set) var title: DiscTitle?
     public internal(set) var titleReason: MainTitleSelector.Reason?
     public internal(set) var step = ""
@@ -157,7 +165,8 @@ public final class Job: Identifiable {
 
     public var isDryRun: Bool { services.performer.isDryRun }
 
-    init(disc: DetectedDisc, services: JobServices) {
+    init(disc: DetectedDisc, services: JobServices, stay: DiscStay) {
+        self.stay = stay
         self.disc = disc
         self.services = services
     }
@@ -204,6 +213,8 @@ public final class JobQueue {
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
     /// Before a failed rip's second try; shorter in tests.
     @ObservationIgnored var ripRetryDelay: Duration = .seconds(5)
+    /// The discs in the drives, by device.
+    @ObservationIgnored private var stays: [String: DiscStay] = [:]
     /// Discs to eject once the screen is unlocked, by device (`disk4`).
     private var waitingEjects: [String: Job] = [:]
     @ObservationIgnored private var unlocks = 0
@@ -240,7 +251,9 @@ public final class JobQueue {
 
     @discardableResult
     public func add(_ disc: DetectedDisc) -> Job {
-        let job = Job(disc: disc, services: makeServices())
+        let stay = disc.bsdName.flatMap { stays[$0] } ?? DiscStay()
+        if let device = disc.bsdName { stays[device] = stay }
+        let job = Job(disc: disc, services: makeServices(), stay: stay)
         jobs.append(job)
         tasks[job.id] = Task { await self.read(job) }
         return job
@@ -294,7 +307,7 @@ public final class JobQueue {
         services.library = services.tvLibrary
         let run = DiscRun()
         let new = episodes.map { item, title, existing in
-            let episode = Job(disc: job.disc, services: services)
+            let episode = Job(disc: job.disc, services: services, stay: job.stay)
             episode.discInfo = job.discInfo
             episode.item = item
             episode.existing = existing
@@ -398,7 +411,8 @@ public final class JobQueue {
 
     /// The disc is out of the drive, or the drive is gone. Whatever is already ripped goes on.
     public func discRemoved(bsdName: String) {
-        // The next disc gets the same device name and must not be ejected in its place.
+        // From here on nothing may eject on behalf of this disc: it would hit the next one.
+        stays.removeValue(forKey: bsdName)?.isOver = true
         waitingEjects.removeValue(forKey: bsdName)?.ejectsAfterUnlock = false
         let affected = jobs.filter { $0.disc.bsdName == bsdName && !$0.state.isFinished }
         if let job = affected.first(where: { $0.state == .ripping }) { driveLost(job) }
@@ -751,11 +765,13 @@ public final class JobQueue {
     /// Ejects a real disc once it is ripped, so the next one can go in while this one encodes.
     private func ejectIfWanted(_ job: Job) async {
         guard job.services.config.settings.behaviour.ejectWhenDone, case .device = job.disc.source,
-              let device = job.disc.bsdName else { return }
+              let device = job.disc.bsdName, !job.stay.isOver else { return }
         let before = unlocks
         do {
             try await job.services.performer.perform(.eject(device: device))
             if job.isDryRun { job.notes.append("Dry run: would eject the disc.") }
+        } catch where job.stay.isOver {
+            return      // taken out by hand meanwhile
         } catch let error as ProcessError where error.isRefusedByLockScreen {
             waitingEjects[device] = job
             job.ejectsAfterUnlock = true

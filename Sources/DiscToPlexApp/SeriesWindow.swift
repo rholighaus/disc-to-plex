@@ -99,7 +99,7 @@ struct SeriesConfirmation: View {
                 Button(picks.count == 1 ? "Rip 1 Episode" : "Rip \(picks.count) Episodes") {
                     if let series { model.queue.confirm(job, series: series, picks: picks) }
                 }
-                .keyboardShortcut(searchFocused || !model.returnConfirms ? nil : .defaultAction)
+                .keyboardShortcut(searchFocused || model.returnConfirms != job.id ? nil : .defaultAction)
                 .disabled(checking || picks.isEmpty || series == nil || !hasAddress)
             }
         }
@@ -156,11 +156,18 @@ struct SeriesConfirmation: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(10)
         }
-        .frame(height: min(CGFloat(plan.rows.count) * 28 + CGFloat(knownRows) * 40 + 20, 340))
+        .frame(height: min(CGFloat(plan.rows.count) * 28 + knownHeight + 20, 340))
         .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
     }
 
-    private var knownRows: Int { plan.rows.filter { $0.included && !(plan.inLibrary[$0.number] ?? []).isEmpty }.count }
+    /// The lines about files already there.
+    private var knownHeight: CGFloat {
+        plan.rows.filter(\.included).reduce(0) { sum, row in
+            guard let copies = plan.inLibrary[row.number], !copies.isEmpty else { return sum }
+            let replaces = if case .replace = plan.choice(for: row.number) { true } else { false }
+            return sum + 24 + CGFloat(copies.count) * 16 + (replaces ? 30 : 0)
+        }
+    }
 
     private func item(_ number: Int) -> LibraryItem? {
         guard let series, let episode = episodes.first(where: { $0.episodeNumber == number }) else { return nil }
@@ -184,8 +191,9 @@ struct SeriesConfirmation: View {
         let offer = DiscOffer(kind: job.discInfo?.kind ?? job.disc.kind, title: row.title)
         return GridRow {
             VStack(alignment: .leading, spacing: 1) {
-                Text("Your file: " + copies.map(\.summary).joined(separator: "; "))
+                ForEach(copies, id: \.path) { Text("Your file: \($0.fileName) · \($0.summary)") }
                 Text("This disc: \(offer.summary)." + (copies.count == 1 ? offer.verdict(against: copies[0]).map { " \($0)" } ?? "" : ""))
+                if case .replace(let old) = plan.choice(for: row.number) { ReplaceNote(path: old).foregroundStyle(.orange) }
             }
             .font(.caption).foregroundStyle(.secondary)
             .padding(.leading, 28).padding(.bottom, 4)
@@ -218,7 +226,7 @@ struct SeriesConfirmation: View {
     private func search() {
         guard !query.isEmpty else { return }
         searching = true
-        model.returnConfirms = true
+        model.returnConfirms = job.id
         error = nil
         Task {
             do { try await model.queue.searchSeries(job, text: query) } catch { self.error = "Search failed: \(error)" }

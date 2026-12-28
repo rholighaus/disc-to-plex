@@ -33,11 +33,11 @@ public enum LibraryFinder {
                 let inside = try names(top + folder)
                 switch item {
                 case .film:
-                    paths += inside.filter(LibraryMatch.isVideo).map { "\(top)\(folder)/\($0)" }
+                    paths += inside.filter(LibraryMatch.mayBeFilm).map { "\(top)\(folder)/\($0)" }
                 case .episode(_, let e):
-                    let isWanted = { (name: String) in LibraryMatch.isVideo(name) && LibraryMatch.isEpisode(name, season: e.seasonNumber, number: e.episodeNumber) }
+                    let isWanted = { (name: String) in LibraryMatch.mayBeFilm(name) && LibraryMatch.isEpisode(name, season: e.seasonNumber, number: e.episodeNumber) }
                     paths += inside.filter(isWanted).map { "\(top)\(folder)/\($0)" }
-                    for season in inside where !LibraryMatch.isVideo(season) && !season.hasPrefix(".") && isFolder("\(top)\(folder)/\(season)") {
+                    for season in inside where !LibraryMatch.mayBeFilm(season) && !season.hasPrefix(".") && isFolder("\(top)\(folder)/\(season)") {
                         paths += try names("\(top)\(folder)/\(season)").filter(isWanted).map { "\(top)\(folder)/\(season)/\($0)" }
                     }
                 }

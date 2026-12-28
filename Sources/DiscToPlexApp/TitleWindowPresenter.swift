@@ -18,7 +18,7 @@ final class TitleWindowPresenter: NSObject, NSWindowDelegate {
         model.queue.startConfirming(job, replacing: replacing)
         // The window comes up by itself and takes the keyboard: a Return meant for another app
         // must not start a rip. It counts once the user asked for the window or searched in it.
-        if replacing || window == nil { model.returnConfirms = replacing }
+        if replacing || window == nil { model.returnConfirms = replacing ? job.id : nil }
         if window == nil {
             let host = NSHostingController(rootView: TitleWindow(model: model, close: { [weak self] in self?.close() }))
             host.sizingOptions = [.preferredContentSize]

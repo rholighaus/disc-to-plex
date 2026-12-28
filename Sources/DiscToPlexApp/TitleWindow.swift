@@ -13,7 +13,7 @@ struct TitleWindow: View {
             if let job = model.queue.confirming {
                 switch job.state {
                 case .needsTitlePick(let titles):
-                    TitlePicker(job: job, titles: titles) { model.queue.pickTitle(job, $0) }.id(job.id)
+                    TitlePicker(job: job, titles: titles, returnConfirms: model.returnConfirms == job.id) { model.queue.pickTitle(job, $0) }.id(job.id)
                 default:
                     DiscConfirmation(model: model, job: job).id(job.id)   // nothing typed or picked carries over
                 }
@@ -81,7 +81,7 @@ struct MovieConfirmation: View {
                     }
                     .padding(.vertical, 4)
                 }
-                if !currentCopies.isEmpty { InLibraryBox(copies: currentCopies, offer: offer) }
+                if !currentCopies.isEmpty { InLibraryBox(copies: currentCopies, offer: offer, replaced: film(current).replaceable(in: currentCopies, settings: job.services.config.settings)?.path) }
                 else if unreachable { LibraryUnreachableNote() }
             }
 
@@ -96,7 +96,7 @@ struct MovieConfirmation: View {
                 // Nor does Return count in a window that opened by itself (`returnConfirms`).
                 if currentCopies.isEmpty {
                     Button("Confirm") { confirm(current) }
-                        .keyboardShortcut(searchFocused || !model.returnConfirms ? nil : .defaultAction)
+                        .keyboardShortcut(searchFocused || model.returnConfirms != job.id ? nil : .defaultAction)
                         .disabled(matches.isEmpty || checking)
                 } else {
                     // Not on Return: a film that is already there needs a deliberate click.
@@ -156,7 +156,7 @@ struct MovieConfirmation: View {
     private func search() {
         guard !query.isEmpty else { return }
         searching = true
-        model.returnConfirms = true
+        model.returnConfirms = job.id
         searchError = nil
         Task {
             do { try await model.queue.search(job, text: query) } catch { searchError = "Search failed: \(error)" }
@@ -176,6 +176,8 @@ struct MovieConfirmation: View {
 struct InLibraryBox: View {
     let copies: [LibraryCopy]
     let offer: DiscOffer?
+    /// What the Replace button would remove.
+    var replaced: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -183,7 +185,7 @@ struct InLibraryBox: View {
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 3) {
                 ForEach(copies, id: \.path) { copy in
                     GridRow { Text("Your file").foregroundStyle(.secondary); Text(copy.summary) }
-                    if copies.count > 1 { GridRow { Text(""); Text(copy.fileName).foregroundStyle(.secondary) } }
+                    GridRow { Text(""); Text(copy.fileName).foregroundStyle(.secondary).textSelection(.enabled) }
                 }
                 if let offer {
                     GridRow { Text("This disc").foregroundStyle(.secondary); Text(offer.summary) }
@@ -191,10 +193,21 @@ struct InLibraryBox: View {
                 }
             }
             .font(.callout)
+            if let replaced { ReplaceNote(path: replaced).font(.caption).foregroundStyle(.secondary) }
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+/// Replace deletes something, so the window names it.
+struct ReplaceNote: View {
+    let path: String
+
+    var body: some View {
+        Text("Replace deletes “\((path as NSString).lastPathComponent)” once the new file is in place, and overwrites subtitle files that have the new file's name.")
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -246,6 +259,7 @@ struct PosterCard: View {
 struct TitlePicker: View {
     let job: Job
     let titles: [DiscTitle]
+    var returnConfirms = false
     let pick: (DiscTitle) -> Void
     @State private var selection: DiscTitle.ID?
 
@@ -268,7 +282,7 @@ struct TitlePicker: View {
                 Button("Rip This Title") {
                     if let t = titles.first(where: { $0.id == (selection ?? titles.first?.id) }) { pick(t) }
                 }
-                .keyboardShortcut(.defaultAction)
+                .keyboardShortcut(returnConfirms ? .defaultAction : nil)
             }
         }
         .padding(20)

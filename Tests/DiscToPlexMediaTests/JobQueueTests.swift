@@ -27,9 +27,9 @@ final class GatedProcessor: FilmProcessing, @unchecked Sendable {
     var started: [Int] = []
     var gates: [CheckedContinuation<Void, Never>] = []
     func run(_ job: FilmJob, config: PipelineConfig, onEvent: @escaping @Sendable (PipelineEvent) -> Void) async throws -> PipelineReport {
-        lock.withLock { started.append(job.item.tmdbID) }
         onEvent(.encoding(fraction: 0.3))
-        await withCheckedContinuation { c in lock.withLock { gates.append(c) } }
+        // In one go: a test that sees the start may release it at once.
+        await withCheckedContinuation { c in lock.withLock { gates.append(c); started.append(job.item.tmdbID) } }
         return PipelineReport(dryRun: false, plan: MediaPlan(video: VideoPlan(sourceIndex: 0, action: .copy, deinterlace: .none, dynamicRange: .sdr, stripDolbyVision: false, displayAspectRatio: nil), audio: [], subtitles: [], notes: []), scanType: nil,
                               videoPath: config.destinationRoot.appending(path: "x.mkv"), subtitlePaths: [:], missingSubtitles: [:],
                               actions: [], notes: ["processed \(job.item.tmdbID)"])

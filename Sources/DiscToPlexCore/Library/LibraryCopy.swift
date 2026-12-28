@@ -129,8 +129,9 @@ extension LibraryItem {
     /// The file `replace` would take the place of: the one with the app's own name, or the only one.
     public func replaceable(in copies: [LibraryCopy], settings: Settings) -> LibraryCopy? {
         if let own = copies.first(where: { $0.path == videoPath(settings) }) { return own }
+        guard copies.count == 1 else { return nil }
         // A file with two episodes would take the other one with it.
-        guard copies.count == 1, !(isEpisode && LibraryMatch.holdsSeveralEpisodes(copies[0].fileName)) else { return nil }
+        if case .episode(_, let e) = self, !LibraryMatch.holdsOnly(copies[0].fileName, season: e.seasonNumber, number: e.episodeNumber) { return nil }
         return copies[0]
     }
 
@@ -147,13 +148,24 @@ extension LibraryItem {
 /// Recognises what belongs to an item among names in the library, whatever the video format.
 public enum LibraryMatch {
     static let videoExtensions: Set<String> = ["mkv", "mp4", "m4v", "avi", "mov", "ts", "m2ts", "mpg", "mpeg", "wmv"]
+    /// Not what Plex plays best, but it may well be the film.
+    static let otherFilmExtensions: Set<String> = ["iso", "img", "vob", "webm", "divx", "flv", "ogm", "asf", "rmvb"]
     /// Plex's endings for extras next to a film.
     static let extras = ["-trailer", "-behindthescenes", "-deleted", "-featurette", "-interview", "-scene", "-short", "-other", "-sample"]
 
     public static func isVideo(_ name: String) -> Bool {
+        isFile(name, videoExtensions)
+    }
+
+    /// Anything that could be the film or episode, so that it isn't overlooked next to another file.
+    public static func mayBeFilm(_ name: String) -> Bool {
+        isFile(name, videoExtensions.union(otherFilmExtensions))
+    }
+
+    private static func isFile(_ name: String, _ extensions: Set<String>) -> Bool {
         let ns = name as NSString
         let stem = ns.deletingPathExtension.lowercased()
-        return !name.hasPrefix(".") && videoExtensions.contains(ns.pathExtension.lowercased()) && !extras.contains { stem.hasSuffix($0) }
+        return !name.hasPrefix(".") && extensions.contains(ns.pathExtension.lowercased()) && !extras.contains { stem.hasSuffix($0) }
     }
 
     /// The TMDB ID decides where a folder has one; without, the exact "Title (Year)".
@@ -164,9 +176,24 @@ public enum LibraryMatch {
         return name == "\(PlexNaming.sanitize(item.title)) (\(year))".precomposedStringWithCanonicalMapping.lowercased()
     }
 
-    /// "s01e01e02", "s01e01-e02", "s01e01-02"
-    static func holdsSeveralEpisodes(_ name: String) -> Bool {
-        name.range(of: "s\\d+[ ._-]?e\\d+(?:[ ._-]*e\\d+|-\\d+)", options: [.regularExpression, .caseInsensitive]) != nil
+    /// Whether the name says it holds this episode and no other. Decides whether a file may be
+    /// deleted, so a doubt counts as no: "s01e01 - 24 Hours" could be episodes 1 to 24.
+    static func holdsOnly(_ name: String, season: Int, number: Int) -> Bool {
+        let stem = (name as NSString).deletingPathExtension.lowercased()
+        func numbers(_ pattern: String, in text: String) -> [[Int]] {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+            return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
+                (1..<match.numberOfRanges).compactMap { Range(match.range(at: $0), in: text).flatMap { Int(text[$0]) } }
+            }
+        }
+        // "s01e01" and "1x01", wherever they are: all must mean this episode.
+        let marks = numbers("s(\\d+)[ ._-]*e(\\d+)", in: stem) + numbers("(?<![a-z0-9])(\\d{1,2})x(\\d+)", in: stem)
+        guard !marks.isEmpty, marks.allSatisfy({ $0 == [season, number] }) else { return false }
+        // Another number: "e02" or "episode 2" anywhere, or right behind the mark ("-02", " & 2",
+        // "x02"), but not "1080p".
+        let others = numbers("(?<![a-z])(?:e|eps?|episodes?)[ ._-]*(\\d+)", in: stem)
+            + numbers("(?:s\\d+[ ._-]*e|(?<![a-z0-9])\\d{1,2}x)\\d+(?:[^a-z0-9]|x|and|to|bis|und)+(\\d+)(?![a-z0-9])", in: stem)
+        return others.allSatisfy { $0 == [number] }
     }
 
     /// "s01e03", "S1E3" or "1x03", and not the first digits of a longer number. Also inside

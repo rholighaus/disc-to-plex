@@ -80,18 +80,29 @@ public struct SystemProcessRunner: ProcessRunning {
 
         let out = LineCollector(keepLimit: 4_000_000, onLine: onStdoutLine)
         let err = LineCollector(keepLimit: 256_000, onLine: nil)
-        outPipe.fileHandleForReading.readabilityHandler = { out.consume($0.availableData) }
-        errPipe.fileHandleForReading.readabilityHandler = { err.consume($0.availableData) }
+        for (pipe, collector) in [(outPipe, out), (errPipe, err)] {
+            pipe.fileHandleForReading.readabilityHandler = { handle in
+                let data = handle.availableData
+                if data.isEmpty {                       // the end: nothing more can come
+                    handle.readabilityHandler = nil
+                    collector.reachedEnd.signal()
+                } else {
+                    collector.consume(data)
+                }
+            }
+        }
 
         let result = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<ProcessResult, Error>) in
                 process.terminationHandler = { [running] p in
                     running.ended(p)
+                    // The last output may still be on its way through a handler. Not for ever: a
+                    // process the tool left behind can hold the pipes open.
+                    let deadline = DispatchTime.now() + 2
+                    _ = out.reachedEnd.wait(timeout: deadline)
+                    _ = err.reachedEnd.wait(timeout: deadline)
                     outPipe.fileHandleForReading.readabilityHandler = nil
                     errPipe.fileHandleForReading.readabilityHandler = nil
-                    // Drain anything left after the handlers stop.
-                    out.consume(outPipe.fileHandleForReading.readDataToEndOfFile())
-                    err.consume(errPipe.fileHandleForReading.readDataToEndOfFile())
                     out.finish(); err.finish()
                     cont.resume(returning: ProcessResult(exitCode: p.terminationStatus, stdout: out.text, stderr: err.text,
                                                        crashed: p.terminationReason == .uncaughtSignal))
@@ -158,6 +169,8 @@ public final class RunningTools: @unchecked Sendable {
 
 /// Splits a byte stream into lines, forwards them, and keeps a bounded tail.
 final class LineCollector: @unchecked Sendable {
+    /// Signalled once everything has been consumed.
+    let reachedEnd = DispatchSemaphore(value: 0)
     private let lock = NSLock()
     private var pending = Data()
     private var kept = ""

@@ -26,8 +26,9 @@ final class AppModel {
         }
     }
     private(set) var tools = ToolStatus()
-    /// Whether Return confirms in the title window (see `TitleWindowPresenter.show`).
-    var returnConfirms = false
+    /// The job Return confirms in the title window (see `TitleWindowPresenter.show`). Not a
+    /// plain yes or no: the same window goes on to the next disc, which needs its own.
+    var returnConfirms: Job.ID?
     private(set) var lastError: String?
     /// The library's state as last checked, in the background; nil until the first answer.
     private(set) var destination: Result<URL, DestinationError>?

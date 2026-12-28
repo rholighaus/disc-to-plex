@@ -27,6 +27,8 @@ struct LibraryFinderTests {
         #expect(try names(film, ["Film (2001) {tmdb-7}/Film (2001) {tmdb-7}.mp4"]) == ["Film (2001) {tmdb-7}/Film (2001) {tmdb-7}.mp4"])
         #expect(try names(film, ["Movies/Other Name (2001) {tmdb-7}/a.avi"], top: "Movies") == ["Movies/Other Name (2001) {tmdb-7}/a.avi"])
         #expect(try names(film, ["Film (2001)/film.mkv"]) == ["Film (2001)/film.mkv"])
+        // A disc image next to an extra: both count, so neither is taken for the only copy.
+        #expect(try names(film, ["Film (2001)/Film.iso", "Film (2001)/Making Of.mkv"]).count == 2)
         // Another film of that name, a longer ID, extras and subtitles don't count.
         #expect(try names(film, ["Film (2001) {tmdb-70}/a.mkv", "Film (2011)/a.mkv", "Film (2001) {tmdb-7}/Film-trailer.mp4",
                                  "Film (2001) {tmdb-7}/Film.en.srt", "Film (2001) {tmdb-7}/._Film.mkv"]).isEmpty)
@@ -73,9 +75,17 @@ struct LibraryFinderTests {
         #expect(film.choices(for: [mp4, .init(path: "Film (2001) {tmdb-7}/cut.mp4", sizeBytes: 1)], settings: s) == [.skip, .keepBoth])
         // Never a file that holds another episode too.
         let e1 = LibraryItem.episode(FakeSeriesLookup.series, FakeSeriesLookup.season[0])
-        for name in ["s01e01e02.mkv", "s01e01-e02.mkv", "s01e01-02.mkv"] {
-            #expect(e1.choices(for: [.init(path: "Show (1983)/\(name)", sizeBytes: 1)], settings: s) == [.skip, .keepBoth])
+        for name in ["s01e01e02", "s01e01-e02", "s01e01-02", "s01e01-s01e02", "s01e01 - s01e02", "S01E01.S01E02", "1x01-1x02", "1x01x02", "1x01-02",
+                     "s01e01+e02", "s01e01 & e02", "s01e01, e02", "s01e01_02", "s01e01 - 02", "s01e01 and 02", "s01e01 (02)", "s01e01 A - Episode 2",
+                     "s01e01-s02e01", "S01E01-E02.1080p", "s01e01 - 24 Hours", "s01 e01 e02", "Show S01.E01.E02.720p", "s01e01 to e03", "nothing"] {
+            #expect(e1.choices(for: [.init(path: "Show (1983)/Show \(name).mkv", sizeBytes: 1)], settings: s) == [.skip, .keepBoth], "\(name)")
         }
+        for name in ["s01e01", "S01E01", "1x01", "s1e1", "Show (1983) - s01e01 - Pilot", "s01e01 - Episode 1", "s01e01 1080p x264", "s01e01.720p.HEVC"] {
+            let path = "Show (1983)/Show \(name).mp4"
+            #expect(e1.choices(for: [.init(path: path, sizeBytes: 1)], settings: s) == [.skip, .replace(path), .keepBoth], "\(name)")
+        }
+        let e2 = LibraryItem.episode(FakeSeriesLookup.series, FakeSeriesLookup.season[1])
+        #expect(e2.choices(for: [.init(path: "Show (1983)/s01e01e02.mkv", sizeBytes: 1)], settings: s) == [.skip, .keepBoth])
     }
 
     @Test func qualityInWords() {

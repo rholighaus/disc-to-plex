@@ -186,6 +186,32 @@ struct SeriesQueueTests {
         #expect(performer.ejects.count == 1)
     }
 
+    /// Removed just before the refusal arrives: the next disc must not pay for it.
+    @Test func aDiscTakenOutDuringTheRefusalIsForgotten() async throws {
+        performer.refuse(Self.locked)
+        let queue = queue
+        performer.duringEject = { await queue.discRemoved(bsdName: "disktest9") }
+        let job = try await rippedWhileLocked()
+        #expect(!job.ejectsAfterUnlock && !queue.holdsUpdates && job.warnings.isEmpty)
+        queue.screenUnlocked()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(performer.ejects.count == 1)
+    }
+
+    /// The drive drops out, the disc goes back in, and only then does the old rip end.
+    @Test func aLateEndingRipDoesNotEjectTheNextDisc() async throws {
+        reader.gate.open()
+        reader.slow = [1]
+        let jobs = try await confirmed()
+        try await waitUntil { jobs[0].state == .done && reader.ripped.count == 2 }
+        queue.discRemoved(bsdName: "disktest9")
+        let back = queue.add(disc)
+        queue.removeFinished()
+        try await waitUntil { back.state == .needsConfirmation && !queue.jobs.contains { $0 === jobs[1] } }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(performer.ejects.isEmpty)
+    }
+
     @Test func anotherReasonAfterTheUnlockIsShown() async throws {
         let busy = ProcessError.nonZeroExit(tool: "diskutil", code: 1, stderrTail: "Unmount was dissented by PID 612 (/Applications/Player.app/Contents/MacOS/Player)")
         performer.refuse(Self.locked, busy)
