@@ -76,8 +76,8 @@ public struct Settings: Codable, Sendable, Equatable {
 
     public struct Encoding: Codable, Sendable, Equatable {
         public var videoMode: PlanningPreferences.VideoMode = .hevc
-        /// VideoToolbox `-q:v` for HD and 4K sources (not yet calibrated).
-        public var hevcQuality = 65
+        /// VideoToolbox `-q:v` for HD and 4K sources; 56 calibrated on a real Blu-ray, not on 4K (docs/DECISIONS.md).
+        public var hevcQuality = 56
         /// `-q:v` for SD (DVD) sources; 53 calibrated on a real DVD (docs/DECISIONS.md).
         public var hevcQualitySD = 53
         public var copyHEVCSources = false

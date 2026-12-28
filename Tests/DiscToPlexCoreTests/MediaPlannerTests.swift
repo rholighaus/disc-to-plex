@@ -94,12 +94,12 @@ struct MediaPlannerTests {
 
     @Test func defaultEncodesHEVCAtNativeSize() throws {
         let plan = try MediaPlanner.plan(media(), context: ctx(), preferences: prefs)
-        #expect(plan.video.action == .encodeHEVC(quality: 65))
+        #expect(plan.video.action == .encodeHEVC(quality: 56))
         #expect(plan.video.deinterlace == .none)
         #expect(plan.video.displayAspectRatio == nil)
     }
 
-    @Test(arguments: [(720, 576, 53), (720, 480, 53), (1280, 720, 65), (1920, 1080, 65), (3840, 2160, 65)])
+    @Test(arguments: [(720, 576, 53), (720, 480, 53), (1280, 720, 56), (1920, 1080, 56), (3840, 2160, 56)])
     func dvdsGetTheirOwnQuality(width: Int, height: Int, quality: Int) throws {
         let video = VideoStream(index: 0, codec: "mpeg2video", width: width, height: height)
         let plan = try MediaPlanner.plan(media(video: video), context: ctx(), preferences: prefs)

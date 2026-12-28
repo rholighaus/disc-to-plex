@@ -37,7 +37,7 @@ Other dubs and commentary tracks are dropped. Primary language = TMDB original l
 
 ## Open questions
 - UHD sources are already HEVC. The brief says re-encode by default; copying the video (DV stripped) keeps full quality at ~2–3× the size. Planner supports both via `copyHEVCSources` (default off, per brief).
-- Default VideoToolbox quality (`-q:v`) for HD and 4K: 65 is a placeholder until calibrated on a real Blu-ray. SD is calibrated (2026-12-15 below).
+- Default VideoToolbox quality (`-q:v`) for HD and 4K: 56, calibrated on a real Blu-ray (2026-12-28 below; 4K not yet). SD is calibrated too (2026-12-15 below).
 
 ## 2026-12-12: Phase 2 verification (ffmpeg 9.1)
 - `hevc_videotoolbox -profile:v main10` rejects 8-bit input ("Invalid main10 profile with 8 bit input"); `-vf …,format=p010le` fixes it. The command builder always appends it.
@@ -203,3 +203,21 @@ Real discs scanned (`makemkvcon info`, fixtures in the Core tests; the drive's s
 
 - **DVD, "Automan_1"** (MakeMKV 2.1.0, read in 42 s with `--minlength=0`): a 3:39:59 title whose length is exactly the sum of the four others (1:12:40, 49:35, 48:47, 48:57), plus three fragments of up to 11 s. So "play all" shows by its sum, and a first episode can be half as long again as the rest: similar length alone would lose it. The label's number is the disc's, with no word saying so.
 - **Blu-ray, "OBJECT Z"** (read in 46 s): six episodes of 24:10 to 25:01, one clip each, no "play all", extras of 12:00, 7:19 and 4:50. **MakeMKV listed the playlists backwards** (`00008.mpls` is title 0, `00000.mpls` title 8), so the order comes from the playlist number, not the title number. Loose `.m2ts` titles next to playlists are extras.
+
+## 2026-12-28: first real TV disc, Blu-ray quality
+
+- **First real episode, disc to Plex:** "OBJECT Z" s01e01, with subtitles, landed in `Object Z (1965) {tmdb-302008}/Season 01/`.
+- **HD quality calibrated: `-q:v 56`** (`hevcQuality`; was a guess of 65). Three 20-second clips of that episode (1080p25 black and white, strong grain, H.264 at 38 Mbit/s), bundled ffmpeg 9.1, the app's own arguments:
+
+  | `-q:v` | video Mbit/s | SSIM vs source |
+  |---|---|---|
+  | 40 | 0.56 | 0.891 |
+  | 45 | 1.06 | 0.897 |
+  | 50 | 2.02 | 0.903 |
+  | 53 | 6.46 | 0.922 |
+  | 56 | 8.77 | 0.930 |
+  | 60 | 13.74 | 0.943 |
+  | 65 | 25.81 | 0.968 |
+
+  Grain keeps SSIM low, so stills at double size decided: at 56 faces, hair and edges match the source and some grain goes; at 53 flat walls turn patchy; at 50 they are smooth and skin looks waxy. One grainy disc: recheck on a modern colour film. 4K uses the same setting and is not calibrated.
+- **MakeMKV numbers titles by what `--minlength` leaves in.** The same index names another title when the option differs, so scan and rip must use the same value (the app does).
