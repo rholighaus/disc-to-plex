@@ -37,6 +37,7 @@ enum Snapshot {
         try await until { model.destination != nil && model.hasTMDBKey != nil }
         try render(MenuView(model: model), to: folder.appending(path: "menu.png"))
         try await renderRecovery(temp: temp, secrets: secrets, to: folder.appending(path: "menu-recovery.png"))
+        try await renderStall(temp: temp, secrets: secrets, to: folder.appending(path: "menu-stalled.png"))
         try render(TitleWindow(model: model), to: folder.appending(path: "title.png"))
         let film = waiting.matches[0].movie
         try await sampleVideo(at: config.destinationRoot.appending(path: "Movies/\(LibraryItem.film(film).baseName)/\(LibraryItem.film(film).baseName).mp4"))
@@ -115,6 +116,21 @@ enum Snapshot {
         try render(MenuView(model: model), to: url)
     }
 
+    /// A film and an episode whose drives get stuck.
+    static func renderStall(temp: URL, secrets: SecretStore, to url: URL) async throws {
+        let config = PipelineConfig(settings: AppSettings(), destinationRoot: temp.appending(path: "library"), workingFolder: temp.appending(path: "work"))
+        let model = AppModel(store: SettingsStore(folder: temp.appending(path: "stall")), secrets: secrets, services: {
+            JobServices(reader: StuckReader(), processor: SampleProcessor(), lookup: SampleLookup(), performer: DryRunPerformer(), config: config)
+        }, live: false)
+        model.queue.stallLimit = .milliseconds(200)
+        let job = model.queue.add(DetectedDisc(bsdName: "disk4", volumeLabel: "SAMPLE_FILM", kind: .dvd, source: .device("/dev/rdisk4")))
+        try await until { job.state == .needsConfirmation }
+        model.queue.confirm(job, movie: TMDBMovie(id: 101, title: "Sample Film", releaseDate: "2019-10-04", runtime: 133))
+        try await until { job.stall != nil }
+        try render(MenuView(model: model), to: url)
+        model.queue.cancel(job)
+    }
+
     static func until(_ condition: () -> Bool) async throws {
         for _ in 0..<500 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
         guard condition() else { throw CocoaError(.featureUnsupported) }
@@ -185,6 +201,19 @@ struct SampleReader: DiscReading {
 
     func rip(_ source: MakeMKVArguments.Source, title: Int, into folder: URL, onProgress: (@Sendable (RipProgress) -> Void)?) async throws -> URL {
         onProgress?(RipProgress(step: "Saving to MKV file", fraction: 0.42))
+        try await Task.sleep(for: .seconds(3600))
+        return folder.appending(path: "title_t00.mkv")
+    }
+}
+
+/// Reports a read error and then nothing more.
+struct StuckReader: DiscReading {
+    func info(_ source: MakeMKVArguments.Source, onProgress: (@Sendable (RipProgress) -> Void)?) async throws -> DiscInfo {
+        try await SampleReader().info(source, onProgress: onProgress)
+    }
+    func rip(_ source: MakeMKVArguments.Source, title: Int, into folder: URL, onProgress: (@Sendable (RipProgress) -> Void)?) async throws -> URL {
+        onProgress?(RipProgress(step: "Saving to MKV file", fraction: 0.31))
+        onProgress?(RipProgress(step: "Saving to MKV file", fraction: 0.31, message: "Error 'Sample read error' occurred while reading the disc"))
         try await Task.sleep(for: .seconds(3600))
         return folder.appending(path: "title_t00.mkv")
     }

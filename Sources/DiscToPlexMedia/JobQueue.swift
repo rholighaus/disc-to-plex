@@ -116,6 +116,14 @@ final class DiscStay {
     var isOver = false
 }
 
+/// Everything that changes while a drive delivers data. As long as one of them does, it isn't stuck.
+struct RipMovement: Equatable {
+    var step = ""
+    var fraction = 0.0
+    var current = 0.0
+    var bytes = 0
+}
+
 @MainActor @Observable
 public final class Job: Identifiable {
     public let id = UUID()
@@ -162,6 +170,12 @@ public final class Job: Identifiable {
     public internal(set) var warnings: [String] = []
     /// macOS refused to eject the disc because the screen is locked; it comes out after that.
     public internal(set) var ejectsAfterUnlock = false
+    /// Set while the drive makes no progress, for the user to decide; gone as soon as it moves on.
+    public internal(set) var stall: String?
+    @ObservationIgnored var movement = RipMovement()
+    @ObservationIgnored var stallNoticeAt: SuspendingClock.Instant?
+    /// The last trouble MakeMKV reported.
+    @ObservationIgnored var toolTrouble: (text: String, at: SuspendingClock.Instant)?
 
     public var isDryRun: Bool { services.performer.isDryRun }
 
@@ -198,6 +212,16 @@ public final class JobQueue {
     public private(set) var confirming: Job?
     /// Called when a job needs the user, finishes or fails (notifications).
     @ObservationIgnored public var onChange: ((Job) -> Void)?
+    /// Called once each time a drive gets stuck (`Job.stall`).
+    @ObservationIgnored public var onStall: ((Job) -> Void)?
+    /// Without any progress for this long, a drive counts as stuck. Rips have quiet phases of about two minutes.
+    @ObservationIgnored public var stallLimit: Duration = .seconds(300)
+    /// A drive that creeps along gets stuck again and again: no more than one notification in this time.
+    @ObservationIgnored var stallNoticeGap: Duration = .seconds(1800)
+    /// Cancelled or given up, but `makemkvcon` hasn't ended yet (a stuck drive can hold it).
+    /// Not while only the library check or an eject still runs: then no drive is at fault.
+    public var stoppingRip: Job? { ripToolRuns && ripping?.state.isFinished == true ? ripping : nil }
+    private var ripToolRuns = false
 
     @ObservationIgnored private let makeServices: @MainActor () -> JobServices
     @ObservationIgnored private let freeSpace: @MainActor (URL) -> Int64?
@@ -497,7 +521,7 @@ public final class JobQueue {
         }
         job.step = "Reading disc"
         do {
-            let info = try await job.services.reader.info(job.disc.source, onProgress: progressSink(job))
+            let info = try await watchingForStall(job) { try await job.services.reader.info(job.disc.source, onProgress: progressSink(job)) }
             job.discInfo = info
             job.progress = nil
             if let lookup = job.services.lookup,
@@ -640,7 +664,69 @@ public final class JobQueue {
     private func rip(_ job: Job, title: DiscTitle, name: String) async throws -> URL {
         let folder = job.services.config.workingFolder.appending(path: name)
         job.ripFolder = folder
-        return try await job.services.reader.rip(job.disc.source, title: title.index, into: folder, onProgress: progressSink(job))
+        ripToolRuns = true
+        defer { ripToolRuns = false }
+        return try await watchingForStall(job) {
+            try await job.services.reader.rip(job.disc.source, title: title.index, into: folder, onProgress: progressSink(job))
+        }
+    }
+
+    /// Runs `work` and meanwhile sets `job.stall` when nothing moves any more. It only tells the
+    /// user: a drive sometimes gets past a bad spot after many minutes.
+    private func watchingForStall<T>(_ job: Job, _ work: () async throws -> T) async rethrows -> T {
+        let state = job.state
+        job.movement = RipMovement()
+        job.toolTrouble = nil
+        let watch = Task { [stallLimit] in
+            let clock = SuspendingClock()            // stands still while the Mac sleeps
+            var seen = job.movement, since = clock.now, told = false
+            while true {
+                try await clock.sleep(for: stallLimit / 20)
+                let folder = job.ripFolder
+                // Off the main thread, in case the disk itself is slow.
+                let bytes = await Task.detached { folder.map(Self.bytes(in:)) ?? 0 }.value
+                try Task.checkCancellation()
+                guard job.state == state else { return }        // cancelled or given up; the tool may still be stopping
+                job.movement.bytes = bytes
+                if job.movement != seen {
+                    (seen, since, told) = (job.movement, clock.now, false)
+                    job.stall = nil
+                } else if clock.now - since >= stallLimit {
+                    // Trouble from just before the last movement still belongs to this stall.
+                    let trouble = job.toolTrouble.flatMap { $0.at >= since - .seconds(30) ? $0.text : nil }
+                    let text = Self.stallText(job, after: clock.now - since, trouble: trouble)
+                    if job.stall != text { job.stall = text }
+                    if !told, job.stallNoticeAt.map({ clock.now - $0 >= stallNoticeGap }) ?? true {
+                        job.stallNoticeAt = clock.now
+                        told = true                 // held back: a stall that lasts is still told later
+                        onStall?(job)
+                    }
+                }
+            }
+        }
+        defer {
+            watch.cancel()
+            job.stall = nil
+        }
+        return try await work()
+    }
+
+    static func stallText(_ job: Job, after time: Duration, trouble: String?) -> String {
+        let minutes = max(1, Int(time.components.seconds / 60))
+        // Cancelling one episode goes straight on to the next, so the disc can't be taken out yet.
+        // Not "Cancel All": that would drop the episodes already ripped as well.
+        let choice = switch job.item?.isEpisode {
+        case true?: "You can wait, or cancel this episode. To clean the disc, cancel the episodes that aren't ripped yet; the others carry on."
+        case false?: "You can wait, or cancel this film and clean the disc."
+        case nil: "You can wait, or cancel and clean the disc."
+        }
+        return "No progress for \(minutes) minute\(minutes == 1 ? "" : "s"). The disc may be dirty or damaged. \(choice)"
+            + (trouble.map { "\nMakeMKV said: \($0)" } ?? "")
+    }
+
+    nonisolated static func bytes(in folder: URL) -> Int {
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        return files.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
     }
 
     private func process(_ job: Job) async {
@@ -737,6 +823,7 @@ public final class JobQueue {
     private func set(_ job: Job, _ state: JobState, quietly: Bool = false) {
         job.state = state
         if state.isFinished { tasks[job.id] = nil }
+        job.stall = nil
         if confirming === job, !state.needsUser { confirming = nextToConfirm }
         if quietly { return }
         if state.isFinished || state.needsUser { onChange?(job) }
@@ -804,9 +891,20 @@ public final class JobQueue {
 
     private func progressSink(_ job: Job) -> @Sendable (RipProgress) -> Void {
         { p in Task { @MainActor in
+            if let message = p.message {
+                if Self.isTrouble(message) { job.toolTrouble = (message, SuspendingClock().now) }
+                return
+            }
             if !p.step.isEmpty { job.step = p.step }
             job.progress = p.fraction
+            (job.movement.step, job.movement.fraction, job.movement.current) = (p.step, p.fraction, p.current)
         } }
+    }
+
+    /// MakeMKV also reports routine things ("Title #2 was added"), which would only confuse here.
+    nonisolated static func isTrouble(_ message: String) -> Bool {
+        // "Copy complete. 1 titles saved, 0 failed."
+        !message.contains(" 0 failed") && ["error", "fail", "corrupt", "unable"].contains { message.localizedCaseInsensitiveContains($0) }
     }
 
     static func apply(_ event: PipelineEvent, to job: Job) {

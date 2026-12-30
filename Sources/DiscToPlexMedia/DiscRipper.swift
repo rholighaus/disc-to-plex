@@ -22,10 +22,16 @@ public enum RipError: Error, Equatable, CustomStringConvertible {
 public struct RipProgress: Sendable, Equatable {
     public var step: String
     public var fraction: Double
+    /// Of the current step alone; it moves while `fraction` stands still.
+    public var current: Double
+    /// Something MakeMKV said just now, e.g. a read error; the rest is as before.
+    public var message: String?
 
-    public init(step: String, fraction: Double) {
+    public init(step: String, fraction: Double, current: Double = 0, message: String? = nil) {
         self.step = step
         self.fraction = fraction
+        self.current = current
+        self.message = message
     }
 }
 
@@ -93,6 +99,7 @@ final class ProgressTracker: @unchecked Sendable {
     private let lock = NSLock()
     private let callback: (@Sendable (RipProgress) -> Void)?
     private var step = ""
+    private var last = (fraction: 0.0, current: 0.0)
     private var messages: [String] = []
 
     init(_ callback: (@Sendable (RipProgress) -> Void)?) { self.callback = callback }
@@ -107,8 +114,12 @@ final class ProgressTracker: @unchecked Sendable {
             switch MakeMKVRobotLine.parse(line) {
             case .currentTitle(let t): step = t
             case .totalTitle(let t) where step.isEmpty: step = t
-            case .progress(_, let total): report = RipProgress(step: step, fraction: min(1, max(0, total)))
-            case .message(_, let text): messages = (messages + [text]).suffix(3)
+            case .progress(let current, let total):
+                last = (min(1, max(0, total)), min(1, max(0, current)))
+                report = RipProgress(step: step, fraction: last.fraction, current: last.current)
+            case .message(_, let text):
+                messages = (messages + [text]).suffix(3)
+                report = RipProgress(step: step, fraction: last.fraction, current: last.current, message: text)
             default: break
             }
         }

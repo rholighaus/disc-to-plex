@@ -39,6 +39,7 @@ struct MenuView: View {
     private var messageLength: Int {
         model.queue.jobs.reduce(0) { sum, job in
             var length = job.warnings.reduce(0) { $0 + $1.count }
+            length += job.stall?.count ?? 0
             if case .failed(let reason) = job.state { length += reason.count }
             return sum + length
         }
@@ -49,7 +50,8 @@ struct MenuView: View {
             ForEach(model.queue.jobs) { job in
                 if model.queue.isFirstOfDisc(job) { discHeader(job) }
                 JobRow(job: job, confirm: { showTitleWindow(job) }, cancel: { model.queue.cancel(job) },
-                       retry: { model.queue.retryDelivery(job) }, ripAgain: { model.queue.ripAgain(job) })
+                       retry: { model.queue.retryDelivery(job) }, ripAgain: { model.queue.ripAgain(job) },
+                       stopping: model.queue.stoppingRip)
             }
         }
     }
@@ -141,6 +143,8 @@ struct JobRow: View {
     let cancel: () -> Void
     var retry: () -> Void = {}
     var ripAgain: () -> Void = {}
+    /// A rip that has ended for the user but still holds its drive.
+    var stopping: Job?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -172,6 +176,11 @@ struct JobRow: View {
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if let stall = job.stall {
+                Label(stall, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
             ForEach(job.warnings, id: \.self) { warning in
                 Label(warning, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.orange)
@@ -189,6 +198,8 @@ struct JobRow: View {
             if let earlier = job.earlierName { return "Same disc as before: rip \(earlier) again?" }
             return "Waiting for you to confirm the title"
         case .needsTitlePick: return "Several titles fit: pick one"
+        case .waitingToRip where stopping != nil && job.waitingForSpace == nil:
+            return "Waiting for the rip of \(stopping!.displayName) to stop. If it doesn't within a minute, unplug its drive and plug it back in. You may have to confirm the disc again."
         case .waitingToRip: return job.waitingForSpace ?? (job.item?.isEpisode == true ? "Waiting to be ripped" : "Waiting for the other disc to finish ripping")
         case .waitingToProcess: return "Ripped; waiting to encode"
         case .waitingForLibrary(let reason): return reason

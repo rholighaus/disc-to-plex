@@ -67,6 +67,7 @@ final class AppModel {
         queue = JobQueue { factory.make!() }
         factory.make = services ?? { [unowned self] in self.makeServices() }
         queue.onChange = { [weak self] job in self?.jobChanged(job) }
+        queue.onStall = { [weak self] job in self?.notifier?.post(title: "No progress: \(job.displayName)", body: job.stall ?? "") }
 
         updater = Updater(isBusy: { [weak self] in self?.queue.holdsUpdates ?? false || UpdateTest.filmInProgress }, onFound: { [weak self] version in
             self?.notifier?.post(title: "Update available", body: "Disc to Plex \(version) is ready to install from the menu.")
