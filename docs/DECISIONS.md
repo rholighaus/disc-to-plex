@@ -37,7 +37,7 @@ Other dubs and commentary tracks are dropped. Primary language = TMDB original l
 
 ## Open questions
 - UHD sources are already HEVC. The brief says re-encode by default; copying the video (DV stripped) keeps full quality at ~2–3× the size. Planner supports both via `copyHEVCSources` (default off, per brief).
-- Default VideoToolbox quality (`-q:v`) for HD and 4K: 56, calibrated on a real Blu-ray (2026-12-28 below; 4K not yet). SD is calibrated too (2026-12-15 below).
+- Default VideoToolbox quality (`-q:v`) for HD and 4K: 60, calibrated on two real Blu-rays (2026-12-28 and 2026-12-30 below; 4K not yet). SD is calibrated too (2026-12-15 below).
 
 ## 2026-12-12: Phase 2 verification (ffmpeg 9.1)
 - `hevc_videotoolbox -profile:v main10` rejects 8-bit input ("Invalid main10 profile with 8 bit input"); `-vf …,format=p010le` fixes it. The command builder always appends it.
@@ -233,3 +233,26 @@ Real discs scanned (`makemkvcon info`, fixtures in the Core tests; the drive's s
 - **No eject while the screen is locked.** macOS refuses it: loginwindow answers the unmount with "not permitted" (seen in the system log: `CopySLUnmountApprovalCallback … Allow = NO`, screen locked since half an hour before). Not forced; `UnlockWatcher` waits for `com.apple.screenIsUnlocked` and the queue tries again, three times 2 seconds apart. That notification is undocumented but shows in the log at each unlock (macOS 27.3); it needs `.deliverImmediately`, because AppKit holds distributed notifications back from an app that isn't in front. A disc taken out meanwhile is forgotten, since the next one gets the same device name.
 - **A tool's output is complete only at the end of its pipes.** The runner used to stop reading as soon as the tool ended, while a handler could still hold the last piece: under load `ffprobe` "succeeded" with empty output (in 0.2.1 too). It now waits for the end of both pipes, at most 2 seconds. `ToolOutputTests` starts 960 short tools and failed before.
 - **From the review of 0.3.0:** *Replace* is offered for an episode only if the file name says it holds just that one (a doubt counts as no), and the window names the file it deletes. Return counts for one job, not for the window, which goes on to the next disc by itself. An eject belongs to a disc's stay in the drive (`DiscStay`), not to its device name. Left as it is: if the Mac goes down between the two renames of a same-name swap, the old file stays as `….mkv.replaced` until the same film is replaced again.
+
+## 2026-12-30: HD quality 60
+
+- **HD default raised from `-q:v 56` to 60** (`hevcQuality`). The 56 came from one old black-and-white series; this is the recheck on a modern colour film: *The Butler* (2013), 1080p23.976 H.264 at about 29 Mbit/s, eight 20-second scenes, bundled ffmpeg, the app's own arguments, averages:
+
+  | `-q:v` | video Mbit/s | SSIM-Y | XPSNR-Y |
+  |---|---|---|---|
+  | 53 | 2.00 | 0.9624 | 33.90 |
+  | 56 | 2.57 | 0.9640 | 34.21 |
+  | 60 | 4.26 | 0.9676 | 34.96 |
+  | 65 | 9.50 | 0.9747 | 36.55 |
+
+  In stills at double size, 56 loses the grain, smooths skin a little too much and turns very dark areas slightly blotchy; 60 keeps more skin texture and smoother shadows; 65 is closest but over twice the size of 60. The whole film at 60 is 7.9 GB with E-AC-3 and DTS-HD MA 5.1. The user watched it in Plex and found 60 fine. A saved setting stays as it is. 4K uses the same value, still untested.
+
+## 2026-12-30: subtitle reading that hangs
+
+- **Vision can hang for good.** Seen live: first `e5rtError … e5rt_execution_stream_prewire_in_use_allocations call failed`, then calls that never returned. The system log showed `ANEServicesDeviceOpen IOServiceOpen failed` for Apple's `mediaanalysisd` too, so the Neural Engine's driver was stuck. Setting the CPU as compute device hung as well; only a restart of the Mac helped.
+- **What it did to the app** (from the code): films are processed one at a time, so every film behind it waited, and Cancel marked the job but didn't free the queue.
+- **Two minutes without a finished caption counts as a hang** (`SubtitleOCR.read`). Normal is about 0.1 s: 1,753 captions of a real Blu-ray took 184 s. The limit is per caption, so long tracks aren't cut off; `SuspendingClock` stands still while the Mac sleeps. The film goes on without that track, other sources are still tried.
+- **After a hang the app reads no image subtitles until it is reopened** (`OCRHealth.shared`), so later films don't wait and no more threads get stuck. A track without captions to read (no forced lines) still counts as "none".
+- **The stuck thread can't be ended**, only left behind; it has its own queue so Swift's small thread pool doesn't lose one. Whether the app quits cleanly in that state is untested, because the real fault can't be triggered.
+- **From the review of 0.3.1:** a hang is reported even when OpenSubtitles supplies the file; before, every later film would have skipped its disc's subtitles without a word. The limit counts only while Vision has a caption, not while the track loads. The stuck thread keeps one caption, not the whole track. An error from Vision (the first sign seen live) also says to restart if it happens again, but doesn't set the flag. A cancel doesn't either, so the next film waits its own two minutes.
+- Not done: keeping the track to add subtitles after a restart. A film that hits this needs a new rip for subtitles from the disc.

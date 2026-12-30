@@ -11,7 +11,7 @@ A macOS menu-bar app for Apple Silicon. Insert a DVD or Blu-ray and confirm the 
 
 The output is chosen so that an Apple TV and typical smart-TV Plex apps play it directly, without Plex transcoding. See [docs/BRIEF.md](docs/BRIEF.md) for the full specification and [docs/DECISIONS.md](docs/DECISIONS.md) for what was verified along the way.
 
-**Status:** early, but in daily use. The quality settings were tuned on a few DVDs and one Blu-ray; 4K is not calibrated yet. [Download the latest version](https://github.com/rholighaus/disc-to-plex/releases/latest), or build it yourself.
+**Status:** early, but in daily use. The quality settings were tuned on a few DVDs and two Blu-rays; 4K is not calibrated yet. [Download the latest version](https://github.com/rholighaus/disc-to-plex/releases/latest), or build it yourself.
 
 Ripping copy-protected discs may not be legal where you live. This app only drives MakeMKV and ffmpeg.
 
@@ -99,7 +99,7 @@ Disc to Plex lives in the menu bar (an optical-drive icon); it has no Dock icon.
 1. **Accounts:** paste your TMDB key, and the OpenSubtitles key, username and password if you have them. They are stored in the macOS Keychain, never in a file.
 2. **General → Library:** choose **SMB share** and enter the share, such as `smb://nas.local/media`, then click **Connect**; or choose **Local folder**. Set **Movies folder** to the folder Plex reads films from, or leave it empty if that is the top of the share. For TV discs, fill in **TV series** below it the same way.
 3. **Plex:** click **Sign in with Plex…** and approve the app in your browser. Then pick your server and your films library, and your TV library if you have one, so the app can ask Plex to scan what is new.
-4. **Encoding** and **Subtitles:** the defaults suit most people. DVDs are encoded at quality 53, which gives files of roughly 1–3 GB per film; HD at 56.
+4. **Encoding** and **Subtitles:** the defaults suit most people. DVDs are encoded at quality 53, which gives files of roughly 1–3 GB per film; HD at 60, roughly 8 GB for a two-hour Blu-ray film.
 
 The app starts in **dry-run** mode: it reads discs, suggests titles and shows what it would do, but writes, copies and deletes nothing. Try a disc that way first; when the plan looks right, switch **Dry run** off under **General**.
 

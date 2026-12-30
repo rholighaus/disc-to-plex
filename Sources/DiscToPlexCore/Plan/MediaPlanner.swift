@@ -24,7 +24,7 @@ public struct PlanningPreferences: Sendable, Equatable {
 
     public var videoMode: VideoMode = .hevc
     /// `-q:v` for HD and 4K.
-    public var hevcQuality: Int = 56
+    public var hevcQuality: Int = 60
     /// `-q:v` for SD (up to 576 lines): the same number gives far more bits per pixel there.
     public var hevcQualitySD: Int = 53
 

@@ -706,8 +706,9 @@ public final class JobQueue {
         job.report = report
         job.notes += report.notes
         job.warnings += report.warnings
-        for (kind, reason) in report.missingSubtitles.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
-            job.warnings.append("No \(kind.rawValue) subtitles: \(reason)")
+        // One line per reason: a hang usually costs all kinds at once.
+        for (reason, kinds) in Dictionary(grouping: report.missingSubtitles.keys, by: { report.missingSubtitles[$0]! }).sorted(by: { $0.key < $1.key }) {
+            job.warnings.append("No \(kinds.map(\.rawValue).sorted().joined(separator: " or ")) subtitles: \(reason)")
         }
         await cleanUp(job)
         if let library = services.library, let item = job.item {

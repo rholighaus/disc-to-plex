@@ -49,6 +49,8 @@ public struct PreparedFilm: Sendable {
     public var notes: [String]
     public var settings: Settings
     public var existing: ExistingChoice = .skip
+    /// What the user should see although the film is fine.
+    public var warnings: [String] = []
 
     public init(item: LibraryItem, jobFolder: URL, encoded: URL, subtitles: [SubtitleKind: URL], missingSubtitles: [SubtitleKind: String],
                 plan: MediaPlan, scanType: ScanType?, notes: [String], settings: Settings) {
@@ -197,12 +199,13 @@ public struct FilmPipeline: Sendable {
         var produced: [SubtitleKind: URL] = [:]
         var missing: [SubtitleKind: String] = [:]
         var extracted: [Int: URL] = [:]          // image tracks already pulled out for OCR
+        var stalledAtAll = false
         let context = SubtitleContext(job: job, jobFolder: jobFolder, base: base,
                                       duration: duration, fps: media.video.first?.frameRate?.value)
         for target in plan.subtitles {
             onEvent(.subtitles(target.wanted))
             var reasons: [String] = []
-            var failed = false
+            var failed = false, stalled = false
             for source in target.sources where produced[source.produces] == nil {
                 try Task.checkCancellation()
                 let file = jobFolder.appending(path: "\(base).\(source.language.alpha2 ?? source.language.code)\(suffix(source.produces)).srt")
@@ -216,6 +219,7 @@ public struct FilmPipeline: Sendable {
                     try Task.checkCancellation()
                     reasons.append(describe(source) + ": \(error)")
                     failed = true
+                    if error as? SubtitleOCRError == .stalled { stalled = true; stalledAtAll = true }
                 }
             }
             if !target.sources.contains(where: { produced[$0.produces] != nil }) {
@@ -225,14 +229,20 @@ public struct FilmPipeline: Sendable {
                     notes.append("Subtitles: no forced lines on the disc (\(reasons.joined(separator: "; "))).")
                     continue
                 }
-                missing[target.wanted] = reasons.joined(separator: "; ")
-                notes.append("Subtitles: no \(target.wanted.rawValue) file. \(missing[target.wanted]!).")
+                let details = reasons.joined(separator: "; ")
+                // After a hang the user needs to know what to do, not every source that was tried.
+                missing[target.wanted] = stalled ? SubtitleOCRError.stalled.description : details
+                notes.append("Subtitles: no \(target.wanted.rawValue) file. \(details)\(details.hasSuffix(".") ? "" : ".")")
             }
         }
 
         var prepared = PreparedFilm(item: job.item, jobFolder: jobFolder, encoded: encoded, subtitles: produced,
                                     missingSubtitles: missing, plan: plan, scanType: scanType, notes: notes, settings: settings)
         prepared.existing = job.existing
+        // Another source filled in: without this, every later film would quietly skip its disc's subtitles.
+        if stalledAtAll, !missing.values.contains(SubtitleOCRError.stalled.description) {
+            prepared.warnings.append("The disc's subtitles weren't used: \(SubtitleOCRError.stalled.description)")
+        }
 
         // 6. Find the library again: the share may have gone during the encode.
         try Task.checkCancellation()
@@ -310,7 +320,7 @@ public struct FilmPipeline: Sendable {
         onEvent(.finished)
         return PipelineReport(dryRun: performer.isDryRun, plan: prepared.plan, scanType: prepared.scanType, videoPath: videoPath,
                               subtitlePaths: subtitlePaths, missingSubtitles: prepared.missingSubtitles, actions: log.actions,
-                              notes: prepared.plan.notes + prepared.notes, warnings: warnings)
+                              notes: prepared.plan.notes + prepared.notes, warnings: prepared.warnings + warnings)
     }
 
     /// A file of the same size at the destination is our own finished copy from an
@@ -372,11 +382,7 @@ public struct FilmPipeline: Sendable {
                 try await performer.perform(.writeFile(file, contents: Data()))
                 return true
             }
-            let ocr = self.ocr
-            let reading = Task.detached(priority: .utility) {
-                try ocr.srt(fromMatroska: try Data(contentsOf: track), forcedOnly: forcedOnly)
-            }
-            let srt = try await withTaskCancellationHandler { try await reading.value } onCancel: { reading.cancel() }
+            let srt = try await ocr.read(track, forcedOnly: forcedOnly)
             guard !srt.isEmpty else { return false }
             try await performer.perform(.writeFile(file, contents: Data(srt.utf8)))
             notes.append("Subtitles: OCR of stream \(index) gave \(SRTParser.parse(srt).count) cues.")
